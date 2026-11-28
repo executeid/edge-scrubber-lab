@@ -1,0 +1,18 @@
+# System & Editor
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Logs & Temporary files
+*.log
+*.jsonl
+*.tmp
+/tmp/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
