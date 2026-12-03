@@ -2,7 +2,7 @@
 # chaos_wan_test.sh: Tests offline survivability during WAN partition
 set -euo pipefail
 
-CONTROLLER_IP="10.91.128.38"
+CONTROLLER_IP="${CONTROLLER_IP:-10.91.128.38}"
 
 echo "=========================================================="
 echo " Phase 1: WAN Partition Chaos Test"
