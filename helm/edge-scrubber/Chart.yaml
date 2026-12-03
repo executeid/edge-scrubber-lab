@@ -1,0 +1,6 @@
+apiVersion: v2
+name: edge-scrubber
+description: Cloud-Native SD-Branch In-Line Suricata IPS Gateway (NFQUEUE)
+type: application
+version: 0.1.0
+appVersion: "8.0.8"

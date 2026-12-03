@@ -1,0 +1,204 @@
+---
+- name: Base OS and Kernel Preparation (Controller & Gateway)
+  hosts: controller:gateway
+  become: true
+  tasks:
+    - name: Ensure hostname matches inventory_hostname
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+
+    - name: Force APT IPv4
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/99force-ipv4
+        content: |
+          Acquire::ForceIPv4 "true";
+        mode: "0644"
+
+    - name: Install required packages
+      ansible.builtin.apt:
+        name:
+          - curl
+          - iptables
+          - conntrack
+          - ca-certificates
+          - python3
+        state: present
+        update_cache: true
+
+    - name: Disable swap immediately
+      ansible.builtin.command: swapoff -a
+      changed_when: false
+
+    - name: Disable swap permanently in fstab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: "^([^#].*\\sswap\\s.*)$"
+        replace: "#\\1"
+
+    - name: Load required kernel modules
+      ansible.builtin.command: "modprobe {{ item }}"
+      loop:
+        - overlay
+        - br_netfilter
+        - iptable_filter
+        - nfnetlink_queue
+      changed_when: false
+
+    - name: Persist kernel modules
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/k8s.conf
+        content: |
+          overlay
+          br_netfilter
+          iptable_filter
+          nfnetlink_queue
+        mode: "0644"
+
+    - name: Configure sysctl for bridging and IP forwarding
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-edge.conf
+        content: |
+          net.bridge.bridge-nf-call-iptables=1
+          net.ipv4.ip_forward=1
+        mode: "0644"
+      register: sysctl_conf
+
+    - name: Reload sysctl
+      ansible.builtin.command: sysctl --system
+      when: sysctl_conf.changed
+
+- name: Configure Gateway LAN Interface
+  hosts: gateway
+  become: true
+  tasks:
+    - name: Check if systemd-networkd is active
+      ansible.builtin.command: systemctl is-active systemd-networkd
+      register: networkd_status
+      failed_when: false
+      changed_when: false
+
+    - name: Configure LAN interface via systemd-networkd
+      ansible.builtin.copy:
+        dest: "/etc/systemd/network/{{ lan_if }}.network"
+        content: |
+          [Match]
+          Name={{ lan_if }}
+
+          [Network]
+          Address={{ lan_ip }}
+        mode: "0644"
+      when: networkd_status.rc == 0
+      register: gw_networkd
+
+    - name: Restart systemd-networkd on gateway
+      ansible.builtin.systemd:
+        name: systemd-networkd
+        state: restarted
+      when: networkd_status.rc == 0 and gw_networkd.changed
+
+    - name: Configure LAN interface via ifupdown (baremetal)
+      ansible.builtin.copy:
+        dest: "/etc/network/interfaces.d/{{ lan_if }}"
+        content: |
+          auto {{ lan_if }}
+          iface {{ lan_if }} inet static
+              address {{ lan_ip }}
+        mode: "0644"
+      when: networkd_status.rc != 0
+      register: gw_ifupdown
+
+    - name: Bring up LAN interface on baremetal
+      ansible.builtin.command: "ifup {{ lan_if }}"
+      when: networkd_status.rc != 0 and gw_ifupdown.changed
+
+    - name: Ensure temporary NAT masquerade for client apt access
+      ansible.builtin.shell: |
+        iptables -t nat -C POSTROUTING -o {{ wan_if }} -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -o {{ wan_if }} -j MASQUERADE
+      changed_when: false
+
+- name: Configure Branch Client Network and Tools
+  hosts: client
+  become: true
+  tasks:
+    - name: Ensure hostname matches inventory_hostname
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+
+    - name: Check if systemd-networkd is active
+      ansible.builtin.command: systemctl is-active systemd-networkd
+      register: client_networkd_status
+      failed_when: false
+      changed_when: false
+
+    - name: Configure management and LAN interfaces via systemd-networkd
+      ansible.builtin.copy:
+        dest: "{{ item.dest }}"
+        content: "{{ item.content }}"
+        mode: "0644"
+      loop:
+        - dest: "/etc/systemd/network/{{ mgmt_if }}.network"
+          content: |
+            [Match]
+            Name={{ mgmt_if }}
+
+            [Network]
+            Address={{ ansible_host }}/24
+        - dest: "/etc/systemd/network/{{ lan_if }}.network"
+          content: |
+            [Match]
+            Name={{ lan_if }}
+
+            [Network]
+            Address={{ lan_ip }}
+            Gateway={{ lan_gw }}
+            DNS=1.1.1.1
+      when: client_networkd_status.rc == 0
+      register: client_networkd
+
+    - name: Restart systemd-networkd on client
+      ansible.builtin.systemd:
+        name: systemd-networkd
+        state: restarted
+      when: client_networkd_status.rc == 0 and client_networkd.changed
+
+    - name: Configure management and LAN interfaces via ifupdown (baremetal)
+      ansible.builtin.copy:
+        dest: "{{ item.dest }}"
+        content: "{{ item.content }}"
+        mode: "0644"
+      loop:
+        - dest: "/etc/network/interfaces.d/{{ mgmt_if }}"
+          content: |
+            auto {{ mgmt_if }}
+            iface {{ mgmt_if }} inet static
+                address {{ ansible_host }}/24
+        - dest: "/etc/network/interfaces.d/{{ lan_if }}"
+          content: |
+            auto {{ lan_if }}
+            iface {{ lan_if }} inet static
+                address {{ lan_ip }}
+                gateway {{ lan_gw }}
+                dns-nameservers 1.1.1.1
+      when: client_networkd_status.rc != 0
+      register: client_ifupdown
+
+    - name: Restart networking on baremetal client
+      ansible.builtin.systemd:
+        name: networking
+        state: restarted
+      when: client_networkd_status.rc != 0 and client_ifupdown.changed
+
+    - name: Force APT IPv4 on client
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/99force-ipv4
+        content: |
+          Acquire::ForceIPv4 "true";
+        mode: "0644"
+
+    - name: Install client testing tools (curl, wrk)
+      ansible.builtin.apt:
+        name:
+          - curl
+          - wrk
+        state: present
+        update_cache: true
