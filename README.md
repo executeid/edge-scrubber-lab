@@ -128,22 +128,34 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
 ```
 .
 ├── README.md
+├── ansible.cfg                        # Default Ansible configuration
+├── ansible/
+│   ├── inventory.ini                  # Node inventory & NIC/IP variables
+│   ├── 01-base-network.yml            # Dual-NIC network, sysctl, kernel modules & packages
+│   └── 02-k3s-siem.yml                # K3s server/agent setup, node labeling & SIEM service
+├── helm/
+│   └── edge-scrubber/
+│       ├── Chart.yaml                 # Helm chart metadata
+│       ├── values.yaml                # Configurable NICs, controller IP & Suricata rules
+│       └── templates/
+│           ├── configmap.yaml         # suricata.yaml & custom.rules ConfigMap
+│           └── daemonset.yaml         # In-line NFQUEUE Suricata + Telemetry sidecar
 ├── docs/
-│   ├── 01-study-cases.md          # Architectural rationale & 4 enterprise study cases
-│   ├── 02-architecture-plan.md    # Network & dual-NIC implementation specification
-│   └── 03-evaluation-benchmark.md # Detailed raw empirical findings & logs
+│   ├── 01-study-cases.md              # Architectural rationale & 4 enterprise study cases
+│   ├── 02-architecture-plan.md        # Network & dual-NIC implementation specification
+│   └── 03-evaluation-benchmark.md     # Detailed raw empirical findings & logs
 ├── manifests/
-│   ├── 01-namespace.yaml          # edge-security namespace
-│   ├── 02-suricata-config.yaml    # suricata.yaml + custom transit drop rules
-│   ├── 03-scrubber-daemonset.yaml # DaemonSet manifest (used in K3s)
-│   └── 04-scrubber-pod.yaml       # Pod manifest (optimized for KubeEdge edged)
+│   ├── 01-namespace.yaml              # edge-security namespace (manual deployment)
+│   ├── 02-suricata-config.yaml        # suricata.yaml + custom transit drop rules
+│   ├── 03-scrubber-daemonset.yaml     # DaemonSet manifest (manual K3s)
+│   └── 04-scrubber-pod.yaml           # Pod manifest (optimized for KubeEdge edged)
 ├── scripts/
-│   ├── run_benchmark.sh           # Automated wrk load test + RAM monitoring
-│   ├── run_attacks.sh             # Automated exploit injection suite
-│   ├── chaos_wan_test.sh          # Simulates WAN failure & measures recovery
-│   └── clean_to_kubeedge.sh       # Zero-reimage node reset script (K3s -> KubeEdge)
+│   ├── run_benchmark.sh               # Automated wrk load test + RAM monitoring
+│   ├── run_attacks.sh                 # Automated exploit injection suite
+│   ├── chaos_wan_test.sh              # Simulates WAN failure & measures recovery
+│   └── clean_to_kubeedge.sh           # Zero-reimage node reset script (K3s -> KubeEdge)
 └── cloud/
-    └── alert_collector.py         # Lightweight Python SIEM server & Web Dashboard
+    └── alert_collector.py             # Lightweight Python SIEM server & Web Dashboard
 ```
 
 ---
@@ -151,41 +163,66 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
 ## 5. Quickstart & Reproduction Guide
 
 ### Prerequisites
-* 3 Debian 12 (Bookworm / Trixie) VMs.
-* Base network setup:
-  * `edge-controller`: `10.91.128.38` (WAN)
-  * `edge-node`: `ens192: 10.91.128.39` (WAN), `ens224: 10.0.0.1` (LAN)
-  * `edge-client`: `ens192: 10.91.128.41` (WAN), `ens224: 10.0.0.100` (LAN)
+* 3 Debian 12 (Bookworm / Trixie) nodes (baremetal or VM):
+  * `edge-controller`: `<IP_CONTROLLER>` (Control Plane & SIEM)
+  * `edge-node`: `<NIC_WAN>` (`<IP_EDGE_NODE>`), `<NIC_LAN>` (`10.0.0.1/24` Branch Gateway)
+  * `edge-client`: `<NIC_MGMT>` (`<IP_EDGE_CLIENT>`), `<NIC_LAN>` (`10.0.0.100/24`, Gateway `10.0.0.1`)
+* A control node (workstation/admin) with SSH key access to all 3 nodes, **Ansible**, and **Helm v3+**.
 
-### Base OS Setup (Run on all nodes)
-```bash
-sudo swapoff -a
-sudo sed -i '/ swap / s/^\(.*\)$/#\1/g' /etc/fstab
-sudo modprobe overlay br_netfilter iptable_filter nfnetlink_queue
-sudo sysctl -w net.bridge.bridge-nf-call-iptables=1 net.ipv4.ip_forward=1
-```
+### Automated Deployment (Recommended: Ansible + Helm)
 
-### Phase 1: Deploy on K3s
-1. **On `edge-controller`**:
+1. **Prepare Control Node & SSH Access**:
    ```bash
-   curl -sfL https://get.k3s.io | sh -s - --disable traefik --disable servicelb --node-ip=10.91.128.38
-   TOKEN=$(sudo cat /var/lib/rancher/k3s/server/node-token)
+   sudo apt-get update && sudo apt-get install -y ansible curl git
+   curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+
+   ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519
+   ssh-copy-id root@<IP_CONTROLLER>
+   ssh-copy-id root@<IP_EDGE_NODE>
+   ssh-copy-id root@<IP_EDGE_CLIENT>
    ```
-2. **On `edge-node`**:
+
+2. **Configure Inventory (`ansible/inventory.ini`)**:
+   Update `<IP_*>`, `<NIC_WAN>`, `<NIC_LAN>`, and `<NIC_MGMT>` to match your environment, then verify connectivity:
    ```bash
-   curl -sfL https://get.k3s.io | K3S_URL=https://10.91.128.38:6443 K3S_TOKEN="${TOKEN}" sh -s - agent --node-ip=10.91.128.39
+   ansible -i ansible/inventory.ini all -m ping
    ```
-3. **Deploy Workload**:
+
+3. **Provision Base OS, Kernel Modules & Dual-NIC Networking**:
    ```bash
-   kubectl apply -f manifests/01-namespace.yaml
-   kubectl apply -f manifests/02-suricata-config.yaml
-   kubectl apply -f manifests/03-scrubber-daemonset.yaml
+   ansible-playbook -i ansible/inventory.ini ansible/01-base-network.yml
    ```
-4. **Run Tests**:
+
+4. **Deploy K3s Cluster & Central SIEM Collector**:
    ```bash
+   ansible-playbook -i ansible/inventory.ini ansible/02-k3s-siem.yml
+   kubectl get nodes -o wide
+   ```
+
+5. **Deploy Edge Security Scrubber via Helm**:
+   ```bash
+   helm upgrade --install edge-scrubber ./helm/edge-scrubber \
+     --namespace edge-security \
+     --create-namespace \
+     --set network.wanInterface=<NIC_WAN> \
+     --set network.lanInterface=<NIC_LAN> \
+     --set telemetry.controllerIp=<IP_CONTROLLER> \
+     --set telemetry.controllerPort=5000
+
+   kubectl -n edge-security rollout status daemonset/edge-security-scrubber --timeout=180s
+   kubectl -n edge-security get pods -o wide
+   ```
+   *(To update Suricata rules later, edit `suricata.customRules` in `helm/edge-scrubber/values.yaml` and re-run `helm upgrade`.)*
+
+6. **Verify & Run Tests**:
+   ```bash
+   kubectl -n edge-security logs -l app=edge-scrubber -c suricata-ips --tail=20
+   ssh root@<IP_EDGE_CLIENT> "curl -I -s --connect-timeout 5 http://kebo.pens.ac.id/ | head -n 3"
+
+   CONTROLLER_IP=<IP_CONTROLLER> ./scripts/run_attacks.sh
    ./scripts/run_benchmark.sh
-   ./scripts/run_attacks.sh
-   ./scripts/chaos_wan_test.sh
+   CONTROLLER_IP=<IP_CONTROLLER> ./scripts/chaos_wan_test.sh
+   curl -s http://<IP_CONTROLLER>:5000/api/alerts
    ```
 
 ### Transition to Phase 2: KubeEdge
