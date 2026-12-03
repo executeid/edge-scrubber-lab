@@ -1,0 +1,62 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: suricata-ips-config
+  namespace: {{ .Release.Namespace }}
+data:
+  suricata.yaml: |
+    %YAML 1.1
+    ---
+    suricata-version: "8.0"
+
+    vars:
+      address-groups:
+        HOME_NET: {{ .Values.suricata.homeNet | quote }}
+        EXTERNAL_NET: "!$HOME_NET"
+
+    default-rule-path: /etc/suricata
+    rule-files:
+      - custom.rules
+
+    default-log-dir: /var/log/suricata
+
+    outputs:
+      - fast:
+          enabled: yes
+          filename: fast.log
+          append: yes
+      - eve-log:
+          enabled: yes
+          filetype: regular
+          filename: eve.json
+          types:
+            - alert:
+                payload: yes
+                payload-printable: yes
+                packet: yes
+                metadata: yes
+            - drop:
+                alerts: yes
+                flows: all
+            - http:
+                extended: yes
+            - dns
+
+    nfq:
+      mode: accept
+      fail-open: yes
+
+    app-layer:
+      protocols:
+        http:
+          enabled: yes
+        tls:
+          enabled: yes
+        dns:
+          tcp:
+            enabled: yes
+          udp:
+            enabled: yes
+
+  custom.rules: |
+{{ .Values.suricata.customRules | indent 4 }}

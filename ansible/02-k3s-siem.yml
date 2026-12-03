@@ -1,0 +1,102 @@
+---
+- name: Deploy K3s Server and SIEM Collector on Controller
+  hosts: controller
+  become: true
+  tasks:
+    - name: Check if K3s server is already installed
+      ansible.builtin.stat:
+        path: /usr/local/bin/k3s
+      register: k3s_bin
+
+    - name: Install K3s Server
+      ansible.builtin.shell: |
+        curl -4 -sfL https://get.k3s.io | sh -s - --disable traefik --disable servicelb --node-ip={{ ansible_host }}
+      when: not k3s_bin.stat.exists
+
+    - name: Wait for controller node to be Ready
+      ansible.builtin.command: "kubectl wait --for=condition=Ready node/{{ inventory_hostname }} --timeout=120s"
+      changed_when: false
+
+    - name: Read K3s node token
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/k3s/server/node-token
+      register: k3s_token_raw
+
+    - name: Set K3s node token fact
+      ansible.builtin.set_fact:
+        k3s_node_token: "{{ k3s_token_raw.content | b64decode | trim }}"
+
+    - name: Copy SIEM alert_collector.py to controller
+      ansible.builtin.copy:
+        src: ../cloud/alert_collector.py
+        dest: /usr/local/bin/alert_collector.py
+        mode: "0755"
+
+    - name: Create edge-siem systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/edge-siem.service
+        content: |
+          [Unit]
+          Description=Edge Security Telemetry Collector
+          After=network.target
+
+          [Service]
+          ExecStart=/usr/bin/python3 /usr/local/bin/alert_collector.py
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+        mode: "0644"
+      register: siem_unit
+
+    - name: Enable and start edge-siem service
+      ansible.builtin.systemd:
+        name: edge-siem
+        daemon_reload: "{{ siem_unit.changed }}"
+        enabled: true
+        state: started
+
+    - name: Fetch kubeconfig from controller
+      ansible.builtin.fetch:
+        src: /etc/rancher/k3s/k3s.yaml
+        dest: "{{ lookup(\"env\", \"HOME\") }}/.kube/config"
+        flat: true
+
+- name: Update local kubeconfig server address
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Replace 127.0.0.1 with controller IP in local kubeconfig
+      ansible.builtin.replace:
+        path: "{{ lookup(\"env\", \"HOME\") }}/.kube/config"
+        regexp: "127\\.0\\.0\\.1"
+        replace: "{{ hostvars[groups[\"controller\"][0]][\"ansible_host\"] }}"
+
+- name: Join Gateway Node to K3s Cluster
+  hosts: gateway
+  become: true
+  tasks:
+    - name: Check if k3s-agent is already installed
+      ansible.builtin.stat:
+        path: /etc/systemd/system/k3s-agent.service
+      register: k3s_agent_svc
+
+    - name: Install K3s Agent on gateway
+      ansible.builtin.shell: |
+        curl -4 -sfL https://get.k3s.io | K3S_URL=https://{{ controller_ip }}:6443 K3S_TOKEN="{{ hostvars[groups["controller"][0]]["k3s_node_token"] }}" sh -s - agent --node-ip={{ ansible_host }}
+      when: not k3s_agent_svc.stat.exists
+
+- name: Label Gateway Node on Controller
+  hosts: controller
+  become: true
+  tasks:
+    - name: Wait for gateway node to be Ready
+      ansible.builtin.command: "kubectl wait --for=condition=Ready node/{{ item }} --timeout=120s"
+      loop: "{{ groups[\"gateway\"] }}"
+      changed_when: false
+
+    - name: Label gateway node with edge role
+      ansible.builtin.command: "kubectl label node {{ item }} node-role.kubernetes.io/edge=true --overwrite"
+      loop: "{{ groups[\"gateway\"] }}"
+      changed_when: false
