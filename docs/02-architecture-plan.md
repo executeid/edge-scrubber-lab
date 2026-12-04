@@ -27,7 +27,8 @@ The edge gateway workload is orchestrated container-natively and evaluated seque
                           |  IP: 10.91.128.38 (VM-NAT / WAN)                |
                           |  - K3s Server API (:6443)                       |
                           |  - KubeEdge CloudCore (:10000, :10002)          |
-                          |  - Central Security Alert Aggregator (:5000)    |
+                          |  - EK Stack: Elasticsearch (:9200/:30920)       |
+                          |  - Kibana Dashboard (:5601/:30561)                |
                           +-------------------------------------------------+
                                                   ▲
                                                   │ WAN Uplink (VM-NAT)
@@ -533,3 +534,13 @@ Record these metrics across both phases:
 2. Run Phase 1 on K3s and collect the baseline benchmark numbers.
 3. Execute `clean-node.sh` on `edge-node` and bootstrap Phase 2 with KubeEdge.
 4. Compare the results against the evaluation matrix.
+
+
+---
+
+## Automation & Telemetry Architecture Update (Ansible + Helm + EK Stack)
+
+* **Infrastructure Provisioning (`ansible/`):** Platform-agnostic playbooks (`01-base-network.yml`, `02-k3s-siem.yml`, `03-ek-stack.yml`) configure dual-NIC routing, kernel modules (`overlay`, `br_netfilter`, `nfnetlink_queue`), sysctl tuning (`ip_forward`, `vm.max_map_count`), and K3s control/worker nodes.
+* **Workload Packaging (`helm/edge-scrubber/`, `helm/ek-stack/`):**
+  * `helm/ek-stack` deploys single-node **Elasticsearch `8.17.4`** + **Kibana `8.17.4`** (no Logstash, saving ~569 MiB RAM) plus a `filebeat-suricata-setup` Job that loads official Suricata ECS ingest pipelines and `[Filebeat Suricata]` Kibana dashboards.
+  * `helm/edge-scrubber` deploys Suricata IPS (`NFQUEUE 0`) alongside a **Filebeat `8.17.4`** (`suricata` module) sidecar streaming `eve.json` directly to Elasticsearch (`:9200` in K3s, or NodePort `:30920` in KubeEdge).

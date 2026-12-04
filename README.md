@@ -87,14 +87,15 @@ Baseline K3s vs. KubeEdge comparison tested on virtualized Debian 12 (2–4 vCPU
 
 Measured on virtualized Debian 12 (`edge-controller`: 2 vCPU / 3.5 GiB RAM; `edge-node`: 2 vCPU / 1.5 GiB RAM):
 
-| Metric | Python SIEM (`alert_collector.py`) | Full ELK (with Logstash) | EK Stack (**No Logstash**, Filebeat → ES) |
-| :--- | :--- | :--- | :--- |
-| **Controller Stack Pods RAM** | **~14 MB** | **2,037 MiB** (`ES: 987Mi`, `LS: 569Mi`, `Kibana: 481Mi`) | **1,712 MiB** (`ES: 1043Mi`, `Kibana: 669Mi`) |
-| **Controller Total System RAM** | **990 MB** used / 1.5 GiB | **3.0 GiB** used / 3.3 GiB (`265 MiB` avail) | **2.6 GiB** used / 3.3 GiB (`659 MiB` avail) |
-| **Edge Shipper Sidecar RAM** | **~5 MB** (`curl`) | **142.4 MB RSS** (`filebeat:8.17.4`) | **116.5 MB RSS** (`filebeat:8.17.4` Suricata module) |
-| **Transit Throughput (`wrk` 30 conns)** | **162.05 Req/sec** | **212.85 Req/sec** | **213.01 Req/sec** (`821.48 KB/s`) |
-| **Transit Latency (p50 / p90 / p99)** | **115.4ms / 204.2ms / 286.2ms** | **76.4ms / 86.0ms / 198.4ms** | **77.0ms / 87.8ms / 322.9ms** |
-| **ECS Enrichment & Kibana Dashboards** | None (custom JSONL) | Yes (via ES Ingest Pipeline) | **Yes (via ES Ingest Pipeline directly, ~325–569 MiB RAM saved)** |
+| Metric | K3s + Python SIEM (`alert_collector.py`) | K3s + Full ELK (with Logstash) | K3s + EK Stack (**No Logstash**) | **KubeEdge (`v1.18.0`) + EK Stack** |
+| :--- | :--- | :--- | :--- | :--- |
+| **Controller Stack Pods RAM** | **~14 MB** | **2,037 MiB** (`ES: 987Mi`, `LS: 569Mi`, `Kibana: 481Mi`) | **1,712 MiB** (`ES: 1043Mi`, `Kibana: 669Mi`) | **1,712 MiB** (`ES` + `Kibana`) |
+| **Controller Total System RAM** | **990 MB** used / 1.5 GiB | **3.0 GiB** used / 3.3 GiB (`265 MiB` avail) | **2.6 GiB** used / 3.3 GiB (`659 MiB` avail) | **2.6 GiB** used / 3.3 GiB |
+| **Edge Agent + Suricata + Shipper RAM** | `k3s`: 200.6 MB, `suricata`: 51.2 MB, `curl`: ~5 MB | `k3s`: 184.6 MB, `suricata`: 52.8 MB, `filebeat`: 142.4 MB | `k3s`: 311.6 MB, `suricata`: 49.4 MB, `filebeat`: 116.5 MB | **`edgecore`: 88.8 MB**, `suricata`: 49.5 MB, `filebeat`: 122.1 MB |
+| **Edge Gateway Total System RAM** | **472 MiB** used / 1.3 GiB | **539 MiB** used / 1.3 GiB | **658 MiB** used / 1.3 GiB | **504 MiB** used / 1.3 GiB (`825 MiB` avail) |
+| **Transit Throughput (`wrk` 30 conns)** | **162.05 Req/sec** | **212.85 Req/sec** | **213.01 Req/sec** (`821.48 KB/s`) | **193.45 Req/sec** (`746.04 KB/s`) |
+| **Transit Latency (p50 / p90 / p99)** | **115.4ms / 204.2ms / 286.2ms** | **76.4ms / 86.0ms / 198.4ms** | **77.0ms / 87.8ms / 322.9ms** | **82.2ms / 123.4ms / 173.3ms** |
+| **ECS Enrichment & Kibana Dashboards** | None (custom JSONL) | Yes (via ES Ingest Pipeline) | **Yes (direct ES Ingest Pipeline)** | **Yes (via ES NodePort `:30920`)** |
 
 ---
 

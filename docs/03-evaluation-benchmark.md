@@ -68,9 +68,32 @@ Both platforms successfully executed in-line deep packet inspection, achieved a 
 ```
 
 ### Script Artifacts Created:
-* `/home/execute/edge-scrubber-lab/scripts/run_benchmark.sh` (wrk load generator + RAM monitor)
-* `/home/execute/edge-scrubber-lab/scripts/run_attacks.sh` (Exploit injection suite)
-* `/home/execute/edge-scrubber-lab/scripts/chaos_wan_test.sh` (WAN partition chaos injector)
-* `/home/execute/edge-scrubber-lab/scripts/clean_to_kubeedge.sh` (Zero-reimage node reset script)
-* `/home/execute/edge-scrubber-lab/cloud/alert_collector.py` (Cloud telemetry aggregator & web UI)
-* `/home/execute/edge-scrubber-lab/manifests/` (01-namespace, 02-suricata-config, 04-scrubber-pod)
+* `scripts/run_benchmark.sh` (wrk load generator + RAM monitor)
+* `scripts/run_attacks.sh` (Exploit injection suite)
+* `scripts/chaos_wan_test.sh` (WAN partition chaos injector)
+* `scripts/clean_to_kubeedge.sh` (Zero-reimage node reset script)
+* `cloud/alert_collector.py` (Cloud telemetry aggregator & web UI)
+* `manifests/` (01-namespace, 02-suricata-config, 04-scrubber-pod)
+
+
+---
+
+## 5. Telemetry & SIEM Stack Evaluation (Python SIEM vs. Full ELK vs. EK Stack on K3s & KubeEdge)
+
+Evaluated on virtualized Debian 12 (`edge-controller`: 2 vCPU / 3.5 GiB RAM; `edge-node`: 2 vCPU / 1.5 GiB RAM; `Elastic Stack v8.17.4`):
+
+| Metric | K3s + Python SIEM | K3s + Full ELK (with Logstash) | K3s + EK Stack (No Logstash) | KubeEdge (`v1.18.0`) + EK Stack |
+| :--- | :--- | :--- | :--- | :--- |
+| **Controller Stack Pods RAM** | **~14 MB** | **2,037 MiB** (`ES: 987Mi`, `LS: 569Mi`, `Kibana: 481Mi`) | **1,712 MiB** (`ES: 1043Mi`, `Kibana: 669Mi`) | **1,712 MiB** (`ES` + `Kibana`) |
+| **Controller Total System RAM** | **990 MB** / 1.5 GiB | **3.0 GiB** / 3.3 GiB (`265 MiB` avail) | **2.6 GiB** / 3.3 GiB (`659 MiB` avail) | **2.6 GiB** / 3.3 GiB |
+| **Edge Agent + Suricata + Shipper** | `k3s`: 200.6 MB, `suricata`: 51.2 MB, `curl`: ~5 MB | `k3s`: 184.6 MB, `suricata`: 52.8 MB, `filebeat`: 142.4 MB | `k3s`: 311.6 MB, `suricata`: 49.4 MB, `filebeat`: 116.5 MB | **`edgecore`: 88.8 MB**, `suricata`: 49.5 MB, `filebeat`: 122.1 MB |
+| **Edge Gateway System RAM** | **472 MiB** / 1.3 GiB | **539 MiB** / 1.3 GiB | **658 MiB** / 1.3 GiB | **504 MiB** / 1.3 GiB (`825 MiB` avail) |
+| **Transit Throughput (`wrk` 30 conns)** | **162.05 Req/sec** | **212.85 Req/sec** | **213.01 Req/sec** (`821.48 KB/s`) | **193.45 Req/sec** (`746.04 KB/s`) |
+| **Transit Latency (p50 / p90 / p99)** | **115.4ms / 204.2ms / 286.2ms** | **76.4ms / 86.0ms / 198.4ms** | **77.0ms / 87.8ms / 322.9ms** | **82.2ms / 123.4ms / 173.3ms** |
+| **Exploit Block Rate** | **100.0% (5/5)** | **100.0% (5/5)** | **100.0% (5/5)** | **100.0% (5/5)** |
+| **WAN Partition Outage Test** | Survived | Survived | Survived | **Survived** (`NotReady`, traffic & IPS active) |
+
+### Key Takeaways from EK Stack & KubeEdge Phase 2 Testing
+1. **Removing Logstash Saves ~569 MiB on Controller:** Pointing Filebeat (`suricata` module) directly to Elasticsearch preserves full **ECS enrichment** (GeoIP, ASN, `network.community_id`) via Elasticsearch Ingest Pipelines while keeping `edge-controller` under 2.6 GiB used.
+2. **KubeEdge + EK Stack Compatibility:** Because `edgecore` runs with `hostNetwork: true` and does not use K3s Cluster DNS, Filebeat targets Elasticsearch via NodePort (`http://<IP_CONTROLLER>:30920`) and mounts ConfigMaps as directories without `subPath`.
+3. **KubeEdge Control-Plane Coupling:** `KubeEdge v1.18.0` requires K3s/K8s `v1.29` (verified on `v1.29.15+k3s1`), whereas `KubeEdge v1.23.1` targets `v1.32` and hits `LeaseResp` serialization errors against newer `v1.37` K3s API servers.
