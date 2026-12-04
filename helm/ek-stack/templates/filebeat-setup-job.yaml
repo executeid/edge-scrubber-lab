@@ -1,0 +1,31 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: filebeat-suricata-setup
+  namespace: {{ .Release.Namespace }}
+spec:
+  ttlSecondsAfterFinished: 300
+  backoffLimit: 5
+  template:
+    spec:
+      restartPolicy: OnFailure
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: filebeat-setup
+          image: docker.elastic.co/beats/filebeat:8.17.4
+          securityContext:
+            runAsUser: 0
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for Elasticsearch and Kibana..."
+              until curl -sf http://elasticsearch:9200/_cluster/health >/dev/null 2>&1; do sleep 5; done
+              until curl -sf http://kibana:5601/api/status | grep -q "\"level\":\"available\""; do sleep 5; done
+              filebeat modules enable suricata
+              filebeat setup -e \
+                -E output.elasticsearch.hosts=["http://elasticsearch:9200"] \
+                -E setup.kibana.host="http://kibana:5601"

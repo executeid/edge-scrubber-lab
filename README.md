@@ -20,10 +20,11 @@ The exact same hardware is evaluated across two edge paradigms:
 ```
                        =================== CLOUD CONTROL PLANE ===================
                        
-                                  [ edge-controller: 10.91.128.38 ]
+                                  [ edge-controller: <IP_CONTROLLER> ]
                                     - K3s Server API (:6443)
                                     - KubeEdge CloudCore (:10000, :10002)
-                                    - Central SIEM Dashboard (:5000)
+                                    - EK Stack (No Logstash):
+                                      Elasticsearch (:9200 / :30920), Kibana (:5601 / :30561)
                                                     ▲
                                                     │ Outbound-Only WAN Tunnel
                                                     │ Telemetry & Control Plane
@@ -46,8 +47,8 @@ The exact same hardware is evaluated across two edge paradigms:
                            │   - Passes clean transit packets via NF_ACCEPT
                            │   - Writes alerts to local memory (/var/log/suricata/eve.json)
                            │
-                           └── Container 2: Telemetry Forwarder Sidecar
-                               - Streams JSON alert payloads upstream to :5000
+                           └── Container 2: Filebeat Sidecar (v8.17.4 Suricata Module)
+                               - Tails eve.json & ships directly to Elasticsearch (:9200)
                                                     ▲
                                                     │ Isolated Branch LAN (vSwitch)
                                                     │ Subnet: 10.0.0.0/24
@@ -80,6 +81,19 @@ Tested on identical virtualized compute specifications (2–4 vCPU, 4GB RAM per 
 | **Cloud Telemetry Ingestion** | Real-time HTTP push to Cloud Dashboard | Real-time HTTP push to Cloud Dashboard | **Tie**: Telemetry sidecar shipped alerts to `10.91.128.38:5000` with sub-second delivery. |
 | **WAN Partition Outage Test** | Node marked `NotReady`; **Traffic Kept Flowing** (0 Restarts) | Node marked `NotReady`; **Traffic Kept Flowing** (0 Restarts) | **Tie**: Netfilter NFQUEUE and NAT persisted across both platforms during complete WAN blackout. |
 | **Kubernetes Version Coupling** | Loose (Upgrades smoothly to K8s v1.32) | Strict (Requires exact K8s v1.29 compatibility) | **K3s**: KubeEdge v1.18 requires Kubernetes API v1.29 due to Go struct schema serialization in node leases. |
+
+### Telemetry & SIEM Stack Comparison (Python SIEM vs. Full ELK vs. EK Stack without Logstash)
+
+Measured on virtualized Debian 12 (`edge-controller`: 2 vCPU / 3.5 GiB RAM; `edge-node`: 2 vCPU / 1.5 GiB RAM):
+
+| Metric | Python SIEM (`alert_collector.py`) | Full ELK (with Logstash) | EK Stack (**No Logstash**, Filebeat → ES) |
+| :--- | :--- | :--- | :--- |
+| **Controller Stack Pods RAM** | **~14 MB** | **2,037 MiB** (`ES: 987Mi`, `LS: 569Mi`, `Kibana: 481Mi`) | **1,712 MiB** (`ES: 1043Mi`, `Kibana: 669Mi`) |
+| **Controller Total System RAM** | **990 MB** used / 1.5 GiB | **3.0 GiB** used / 3.3 GiB (`265 MiB` avail) | **2.6 GiB** used / 3.3 GiB (`659 MiB` avail) |
+| **Edge Shipper Sidecar RAM** | **~5 MB** (`curl`) | **142.4 MB RSS** (`filebeat:8.17.4`) | **116.5 MB RSS** (`filebeat:8.17.4` Suricata module) |
+| **Transit Throughput (`wrk` 30 conns)** | **162.05 Req/sec** | **212.85 Req/sec** | **213.01 Req/sec** (`821.48 KB/s`) |
+| **Transit Latency (p50 / p90 / p99)** | **115.4ms / 204.2ms / 286.2ms** | **76.4ms / 86.0ms / 198.4ms** | **77.0ms / 87.8ms / 322.9ms** |
+| **ECS Enrichment & Kibana Dashboards** | None (custom JSONL) | Yes (via ES Ingest Pipeline) | **Yes (via ES Ingest Pipeline directly, ~325–569 MiB RAM saved)** |
 
 ---
 
@@ -132,8 +146,16 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
 ├── ansible/
 │   ├── inventory.ini                  # Node inventory & NIC/IP variables
 │   ├── 01-base-network.yml            # Dual-NIC network, sysctl, kernel modules & packages
-│   └── 02-k3s-siem.yml                # K3s server/agent setup, node labeling & SIEM service
+│   ├── 02-k3s-siem.yml                # K3s server/agent setup & node labeling
+│   └── 03-ek-stack.yml                # Controller kernel tuning (vm.max_map_count) for Elasticsearch
 ├── helm/
+│   ├── ek-stack/
+│   │   ├── Chart.yaml                 # Single-node EK Stack Helm chart (no Logstash)
+│   │   ├── values.yaml                # Tuned JVM/Node heap sizes & NodePorts
+│   │   └── templates/
+│   │       ├── elasticsearch.yaml     # Elasticsearch 8.17.4 Deployment, PVC & Service
+│   │       ├── kibana.yaml            # Kibana 8.17.4 Deployment & Service (:5601 / :30561)
+│   │       └── filebeat-setup-job.yaml# Loads Suricata ingest pipelines & Kibana dashboards
 │   └── edge-scrubber/
 │       ├── Chart.yaml                 # Helm chart metadata
 │       ├── values.yaml                # Configurable NICs, controller IP & Suricata rules
@@ -193,28 +215,39 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
    ansible-playbook -i ansible/inventory.ini ansible/01-base-network.yml
    ```
 
-4. **Deploy K3s Cluster & Central SIEM Collector**:
+4. **Deploy K3s Cluster**:
    ```bash
    ansible-playbook -i ansible/inventory.ini ansible/02-k3s-siem.yml
    kubectl get nodes -o wide
    ```
 
-5. **Deploy Edge Security Scrubber via Helm**:
+5. **Deploy EK Stack (Elasticsearch + Kibana, No Logstash) on `edge-controller`**:
+   ```bash
+   ansible-playbook -i ansible/inventory.ini ansible/03-ek-stack.yml
+
+   helm upgrade --install ek-stack ./helm/ek-stack \
+     --namespace logging \
+     --create-namespace
+
+   kubectl -n logging rollout status deployment/elasticsearch --timeout=240s
+   kubectl -n logging rollout status deployment/kibana --timeout=240s
+   kubectl -n logging wait --for=condition=complete job/filebeat-suricata-setup --timeout=240s
+   ```
+
+6. **Deploy Edge Security Scrubber + Filebeat Sidecar via Helm**:
    ```bash
    helm upgrade --install edge-scrubber ./helm/edge-scrubber \
      --namespace edge-security \
      --create-namespace \
      --set network.wanInterface=<NIC_WAN> \
-     --set network.lanInterface=<NIC_LAN> \
-     --set telemetry.controllerIp=<IP_CONTROLLER> \
-     --set telemetry.controllerPort=5000
+     --set network.lanInterface=<NIC_LAN>
 
    kubectl -n edge-security rollout status daemonset/edge-security-scrubber --timeout=180s
    kubectl -n edge-security get pods -o wide
    ```
    *(To update Suricata rules later, edit `suricata.customRules` in `helm/edge-scrubber/values.yaml` and re-run `helm upgrade`.)*
 
-6. **Verify & Run Tests**:
+7. **Verify & Run Tests**:
    ```bash
    kubectl -n edge-security logs -l app=edge-scrubber -c suricata-ips --tail=20
    ssh root@<IP_EDGE_CLIENT> "curl -I -s --connect-timeout 5 http://kebo.pens.ac.id/ | head -n 3"
@@ -222,7 +255,9 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
    CONTROLLER_IP=<IP_CONTROLLER> ./scripts/run_attacks.sh
    ./scripts/run_benchmark.sh
    CONTROLLER_IP=<IP_CONTROLLER> ./scripts/chaos_wan_test.sh
-   curl -s http://<IP_CONTROLLER>:5000/api/alerts
+
+   # Verify Elasticsearch indices & Kibana UI (http://<IP_CONTROLLER>:5601)
+   curl -s "http://<IP_CONTROLLER>:30920/_cat/indices/filebeat-*?v"
    ```
 
 ### Transition to Phase 2: KubeEdge

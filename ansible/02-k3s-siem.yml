@@ -26,13 +26,14 @@
       ansible.builtin.set_fact:
         k3s_node_token: "{{ k3s_token_raw.content | b64decode | trim }}"
 
-    - name: Copy SIEM alert_collector.py to controller
+    - name: Copy SIEM alert_collector.py to controller (optional)
       ansible.builtin.copy:
         src: ../cloud/alert_collector.py
         dest: /usr/local/bin/alert_collector.py
         mode: "0755"
+      when: deploy_python_siem | default(false) | bool
 
-    - name: Create edge-siem systemd service
+    - name: Create edge-siem systemd service (optional)
       ansible.builtin.copy:
         dest: /etc/systemd/system/edge-siem.service
         content: |
@@ -48,13 +49,15 @@
           WantedBy=multi-user.target
         mode: "0644"
       register: siem_unit
+      when: deploy_python_siem | default(false) | bool
 
-    - name: Enable and start edge-siem service
+    - name: Enable and start edge-siem service (optional)
       ansible.builtin.systemd:
         name: edge-siem
         daemon_reload: "{{ siem_unit.changed }}"
         enabled: true
         state: started
+      when: deploy_python_siem | default(false) | bool
 
     - name: Fetch kubeconfig from controller
       ansible.builtin.fetch:
