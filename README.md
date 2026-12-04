@@ -1,9 +1,10 @@
 # Cloud-Native SD-Branch: In-Line Security Gateway (K3s vs. KubeEdge)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Kubernetes](https://img.shields.io/badge/Kubernetes-v1.29%20%7C%20v1.32-326ce5.svg?logo=kubernetes&logoColor=white)](https://kubernetes.io/)
-[![K3s](https://img.shields.io/badge/K3s-v1.29%20%2F%20v1.32-orange.svg?logo=rancher&logoColor=white)](https://k3s.io/)
-[![KubeEdge](https://img.shields.io/badge/KubeEdge-v1.18.0-3b82f6.svg)](https://kubeedge.io/)
+[![Kubernetes](https://img.shields.io/badge/Kubernetes-v1.29%20--%20v1.37-326ce5.svg?logo=kubernetes&logoColor=white)](https://kubernetes.io/)
+[![K3s](https://img.shields.io/badge/K3s-v1.37.2%2Bk3s1-orange.svg?logo=rancher&logoColor=white)](https://k3s.io/)
+[![KubeEdge](https://img.shields.io/badge/KubeEdge-v1.18.0%20%7C%20v1.23-3b82f6.svg)](https://kubeedge.io/)
+[![Elastic%20Stack](https://img.shields.io/badge/Elastic%20Stack-v8.17.4-005571.svg?logo=elastic&logoColor=white)](https://www.elastic.co/)
 [![Suricata](https://img.shields.io/badge/Suricata-v8.0.8%20IPS-ef4444.svg)](https://suricata.io/)
 [![Debian](https://img.shields.io/badge/Debian-12%20Bookworm%20%2F%20Trixie-d70a53.svg?logo=debian&logoColor=white)](https://www.debian.org/)
 
@@ -67,7 +68,7 @@ The exact same hardware is evaluated across two edge paradigms:
 
 ## 2. Empirical Benchmark & Comparison Matrix
 
-Tested on identical virtualized compute specifications (2–4 vCPU, 4GB RAM per VM) running Debian 12:
+Baseline K3s vs. KubeEdge comparison tested on virtualized Debian 12 (2–4 vCPU, 4GB RAM per VM; KubeEdge v1.18.0 on K8s v1.29, while KubeEdge v1.23 targets K8s v1.32):
 
 | Metric | Phase 1: K3s (`k3s-agent`) | Phase 2: KubeEdge (`edgecore`) | Key Technical Finding |
 | :--- | :--- | :--- | :--- |
@@ -261,6 +262,7 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
    ```
 
 ### Transition to Phase 2: KubeEdge
+*(Compatibility Note: `KubeEdge v1.18.0` requires K3s/K8s `v1.29`; for newer K8s `v1.32+`, use `KubeEdge v1.23+` or pin K3s with `INSTALL_K3S_VERSION`.)*
 1. **Reset `edge-node`**:
    ```bash
    ./scripts/clean_to_kubeedge.sh
