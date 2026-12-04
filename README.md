@@ -87,7 +87,7 @@ Baseline K3s vs. KubeEdge comparison tested on virtualized Debian 12 (2–4 vCPU
 
 Measured on virtualized Debian 12 (`edge-controller`: 2 vCPU / 3.5 GiB RAM; `edge-node`: 2 vCPU / 1.5 GiB RAM; `Elastic Stack v8.17.4` without Logstash):
 
-| Metric | Phase 1: K3s (`k3s-agent`) + EK Stack | Phase 2: KubeEdge (`v1.18.0`) + EK Stack | Technical Analysis |
+| Metric | Phase 1: K3s (`k3s-agent`) + EK Stack | Phase 2: KubeEdge (`v1.18.0`) + EK Stack | Key Technical Finding |
 | :--- | :--- | :--- | :--- |
 | **Controller Stack Pods RAM** | **1,712 MiB** (`ES: 1043Mi`, `Kibana: 669Mi`) | **1,712 MiB** (`ES` + `Kibana`) | **Tie**: Direct Filebeat → Elasticsearch Ingest Pipeline avoids Logstash JVM overhead. |
 | **Controller Total System RAM** | **2.6 GiB** used / 3.3 GiB (`659 MiB` avail) | **2.6 GiB** used / 3.3 GiB | Fits comfortably within 3.5 GiB controller VM. |
