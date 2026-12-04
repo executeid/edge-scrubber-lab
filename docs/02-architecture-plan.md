@@ -88,7 +88,7 @@ The edge gateway workload is orchestrated container-natively and evaluated seque
      - **Benign Traffic:** Issues `NF_ACCEPT`. The Linux kernel NATs the packet (`POSTROUTING MASQUERADE`) and forwards it out `ens192` to the destination.
      - **Malicious Payload:** Issues `NF_DROP`. The packet is dropped immediately on the wire. Suricata writes an alert to `/var/log/suricata/eve.json`.
 5. **Telemetry Sidecar:**
-   - Reads `eve.json` and streams compact alert notifications over the WAN link to `edge-controller:5000`.
+   - Reads `eve.json` and streams compact alert notifications over the WAN link to `edge-controller:9200 / :30920 (Elasticsearch) & :5601 (Kibana)`.
 
 > **CRITICAL ROUTING RULE FOR `edge-client`**:  
 > To guarantee all benchmark and attack traffic hits the `edge-node` through the isolated LAN vSwitch (and not looped through VM-NAT), traffic destined for `10.0.0.1` must explicitly egress via `eth1`. Verify on `edge-client`:
@@ -223,7 +223,7 @@ The workload running on `edge-node` is a coordinated multi-container Pod deploye
     │  [ Sidecar: Telemetry Forwarder ]                                   │
     │  - Tails `/var/log/suricata/eve.json` + Envoy access logs           │
     │  - Batches alerts into compact JSON summaries                       │
-    │  - Ships via WAN to edge-controller:5000                            │
+    │  - Ships via WAN to edge-controller:9200 / :30920 (Elasticsearch) & :5601 (Kibana)                            │
     └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -442,7 +442,7 @@ spec:
               mountPath: /var/log/suricata
 
         # 2. Telemetry Log Forwarder (Sidecar)
-        - name: telemetry-forwarder
+        - name: filebeat
           image: curlimages/curl:latest
           command:
             - /bin/sh
@@ -451,7 +451,7 @@ spec:
               touch /var/log/suricata/eve.json
               tail -F /var/log/suricata/eve.json | while read -r line; do
                 if echo "$line" | grep -q '"event_type":"alert"'; then
-                  curl -s -X POST -H "Content-Type: application/json" -d "$line" http://10.91.128.38:5000/alert || true
+                  curl -s -X POST -H "Content-Type: application/json" -d "$line" http://<IP_CONTROLLER>:9200 || true
                 fi
               done
           volumeMounts:

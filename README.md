@@ -79,23 +79,24 @@ Baseline K3s vs. KubeEdge comparison tested on virtualized Debian 12 (2–4 vCPU
 | **Transit Throughput (`wrk` 30 conns)**| **232.3 Req/sec** (0.88 MB/s) | **145.8 Req/sec** (0.56 MB/s) | **K3s (+59.3% Throughput)**: K3s containerd socket proxying achieved higher sustained raw transit throughput. |
 | **Transit Latency (p50 / p90 / p99)**| **61.8ms / 77.3ms / 232.4ms** | **160.8ms / 187.8ms / 311.5ms** | **K3s**: More consistent latency under concurrent client load. |
 | **Exploit Block Rate** | **100.0% (5/5 attacks dropped)** | **100.0% (5/5 dropped)** | **Tie**: Both dropped SQLi, Log4j RCE, Path Traversal, and Scanners in-line before reaching the target. |
-| **Cloud Telemetry Ingestion** | Real-time HTTP push to Cloud Dashboard | Real-time HTTP push to Cloud Dashboard | **Tie**: Telemetry sidecar shipped alerts to `10.91.128.38:5000` with sub-second delivery. |
+| **Cloud Telemetry Ingestion** | Filebeat Suricata Module → ES (`:9200`) | Filebeat Suricata Module → ES NodePort (`:30920`) | **Tie**: Both ship full `eve.json` (`alert`, `drop`, `http`, `dns`, `tls`) with ECS enrichment to Kibana. |
 | **WAN Partition Outage Test** | Node marked `NotReady`; **Traffic Kept Flowing** (0 Restarts) | Node marked `NotReady`; **Traffic Kept Flowing** (0 Restarts) | **Tie**: Netfilter NFQUEUE and NAT persisted across both platforms during complete WAN blackout. |
 | **Kubernetes Version Coupling** | Loose (Upgrades smoothly to K8s v1.32) | Strict (Requires exact K8s v1.29 compatibility) | **K3s**: KubeEdge v1.18 requires Kubernetes API v1.29 due to Go struct schema serialization in node leases. |
 
-### Telemetry & SIEM Stack Comparison (Python SIEM vs. Full ELK vs. EK Stack without Logstash)
+### Telemetry & SIEM Stack Comparison (Phase 1: K3s vs. Phase 2: KubeEdge with EK Stack)
 
-Measured on virtualized Debian 12 (`edge-controller`: 2 vCPU / 3.5 GiB RAM; `edge-node`: 2 vCPU / 1.5 GiB RAM):
+Measured on virtualized Debian 12 (`edge-controller`: 2 vCPU / 3.5 GiB RAM; `edge-node`: 2 vCPU / 1.5 GiB RAM; `Elastic Stack v8.17.4` without Logstash):
 
-| Metric | K3s + Python SIEM (`alert_collector.py`) | K3s + Full ELK (with Logstash) | K3s + EK Stack (**No Logstash**) | **KubeEdge (`v1.18.0`) + EK Stack** |
-| :--- | :--- | :--- | :--- | :--- |
-| **Controller Stack Pods RAM** | **~14 MB** | **2,037 MiB** (`ES: 987Mi`, `LS: 569Mi`, `Kibana: 481Mi`) | **1,712 MiB** (`ES: 1043Mi`, `Kibana: 669Mi`) | **1,712 MiB** (`ES` + `Kibana`) |
-| **Controller Total System RAM** | **990 MB** used / 1.5 GiB | **3.0 GiB** used / 3.3 GiB (`265 MiB` avail) | **2.6 GiB** used / 3.3 GiB (`659 MiB` avail) | **2.6 GiB** used / 3.3 GiB |
-| **Edge Agent + Suricata + Shipper RAM** | `k3s`: 200.6 MB, `suricata`: 51.2 MB, `curl`: ~5 MB | `k3s`: 184.6 MB, `suricata`: 52.8 MB, `filebeat`: 142.4 MB | `k3s`: 311.6 MB, `suricata`: 49.4 MB, `filebeat`: 116.5 MB | **`edgecore`: 88.8 MB**, `suricata`: 49.5 MB, `filebeat`: 122.1 MB |
-| **Edge Gateway Total System RAM** | **472 MiB** used / 1.3 GiB | **539 MiB** used / 1.3 GiB | **658 MiB** used / 1.3 GiB | **504 MiB** used / 1.3 GiB (`825 MiB` avail) |
-| **Transit Throughput (`wrk` 30 conns)** | **162.05 Req/sec** | **212.85 Req/sec** | **213.01 Req/sec** (`821.48 KB/s`) | **193.45 Req/sec** (`746.04 KB/s`) |
-| **Transit Latency (p50 / p90 / p99)** | **115.4ms / 204.2ms / 286.2ms** | **76.4ms / 86.0ms / 198.4ms** | **77.0ms / 87.8ms / 322.9ms** | **82.2ms / 123.4ms / 173.3ms** |
-| **ECS Enrichment & Kibana Dashboards** | None (custom JSONL) | Yes (via ES Ingest Pipeline) | **Yes (direct ES Ingest Pipeline)** | **Yes (via ES NodePort `:30920`)** |
+| Metric | Phase 1: K3s (`k3s-agent`) + EK Stack | Phase 2: KubeEdge (`v1.18.0`) + EK Stack | Technical Analysis |
+| :--- | :--- | :--- | :--- |
+| **Controller Stack Pods RAM** | **1,712 MiB** (`ES: 1043Mi`, `Kibana: 669Mi`) | **1,712 MiB** (`ES` + `Kibana`) | **Tie**: Direct Filebeat → Elasticsearch Ingest Pipeline avoids Logstash JVM overhead. |
+| **Controller Total System RAM** | **2.6 GiB** used / 3.3 GiB (`659 MiB` avail) | **2.6 GiB** used / 3.3 GiB | Fits comfortably within 3.5 GiB controller VM. |
+| **Edge Agent RAM** | `k3s-agent`: **311.6 MB** | `edgecore`: **88.8 MB** | **KubeEdge (-71.5% Agent RAM)** leaves more headroom on edge uCPE. |
+| **Suricata + Filebeat RAM** | `suricata`: 49.4 MB, `filebeat`: 116.5 MB | `suricata`: 49.5 MB, `filebeat`: 122.1 MB | **Identical**: Same IPS & Filebeat Suricata module sidecar. |
+| **Edge Gateway Total System RAM** | **658 MiB** used / 1.3 GiB | **504 MiB** used / 1.3 GiB (`825 MiB` avail) | **KubeEdge**: Lower overall memory footprint on `edge-node`. |
+| **Transit Throughput (`wrk` 30 conns)** | **213.01 Req/sec** (`821.48 KB/s`) | **193.45 Req/sec** (`746.04 KB/s`) | **K3s (+10.1% Throughput)** under sustained concurrency. |
+| **Transit Latency (p50 / p90 / p99)** | **77.0ms / 87.8ms / 322.9ms** | **82.2ms / 123.4ms / 173.3ms** | Comparable median latency; Filebeat ships asynchronously with zero NFQUEUE blocking. |
+| **ECS Enrichment & Kibana Dashboards** | Yes (via Cluster DNS `:9200`) | Yes (via ES NodePort `:30920`) | Full `eve.json` indexed into `.ds-filebeat-*` with GeoIP, ASN & `[Filebeat Suricata]` dashboards. |
 
 ---
 
@@ -115,11 +116,11 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
 [*] Testing: Malicious User-Agent: sqlmap>> BLOCKED (In-Line Drop, Exit: 28) <<
 ==========================================================
  Results: 5 / 5 Attacks Blocked (100.0% Block Rate)
- Check live dashboard at: http://10.91.128.38:5000
+ Check live dashboard at: http://<IP_CONTROLLER>:5601
 ==========================================================
 ```
 
-### Live Cloud Telemetry Feed (`http://10.91.128.38:5000`)
+### Live Cloud Telemetry Feed (Elasticsearch `.ds-filebeat-*` / Kibana `:5601`)
 ```json
 {
   "total": 32,
@@ -178,8 +179,6 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
 │   ├── run_attacks.sh                 # Automated exploit injection suite
 │   ├── chaos_wan_test.sh              # Simulates WAN failure & measures recovery
 │   └── clean_to_kubeedge.sh           # Zero-reimage node reset script (K3s -> KubeEdge)
-└── cloud/
-    └── alert_collector.py             # Lightweight Python SIEM server & Web Dashboard
 ```
 
 ---

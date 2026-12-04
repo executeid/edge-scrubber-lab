@@ -5,22 +5,14 @@ network:
   wanInterface: ens192
   lanInterface: ens224
 
-telemetry:
-  enabled: false
-  controllerIp: "10.91.128.38"
-  controllerPort: 5000
-
 filebeat:
   enabled: true
   image: docker.elastic.co/beats/filebeat:8.17.4
   elasticsearchHost: "http://elasticsearch.logging.svc.cluster.local:9200"
-  kibanaHost: "http://kibana.logging.svc.cluster.local:5601"
-  setupDashboards: true
 
 images:
   init: docker.io/library/alpine:latest
   suricata: docker.io/jasonish/suricata:latest
-  telemetry: curlimages/curl:latest
 
 suricata:
   nfqQueue: 0
