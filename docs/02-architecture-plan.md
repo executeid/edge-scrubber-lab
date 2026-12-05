@@ -365,6 +365,7 @@ helm upgrade --install edge-scrubber ./helm/edge-scrubber \
 
 ### Step 2.4: Repeat Benchmark & WAN Partition Test
 Run `./scripts/run_benchmark.sh`, `./scripts/run_attacks.sh`, and `./scripts/chaos_wan_test.sh` identically and compare `edgecore` RAM, `iptables` cleanliness, throughput, and offline survivability.
+
 ---
 
 ## 9. Workload Manifest Specifications
@@ -521,7 +522,7 @@ echo "[*] 4. Testing Malicious Scanner User-Agent..."
 curl --connect-timeout 3 -m 5 -s -A "sqlmap/1.5#dev" "${TARGET}/" || echo " -> [BLOCKED BY EDGE IPS]"
 
 echo "[*] 5. Testing Transit Port Scan..."
-nmap -sS -p 80,443,8080,22 10.91.128.38
+nmap -sS -p 80,443,8080,22 <IP_TARGET>
 ```
 
 ---
@@ -546,7 +547,7 @@ Record these metrics across both phases:
 
 1. Verify static IP and routing on `edge-node` (`eth1: 10.0.0.1`) and `edge-client` (`eth1: 10.0.0.100`).
 2. Run Phase 1 on K3s and collect the baseline benchmark numbers.
-3. Execute `clean-node.sh` on `edge-node` and bootstrap Phase 2 with KubeEdge.
+3. Run `ansible/clean-k3s.yml` and bootstrap Phase 2 with `ansible/04-kubeedge.yml`.
 4. Compare the results against the evaluation matrix.
 
 
@@ -554,7 +555,7 @@ Record these metrics across both phases:
 
 ## Automation & Telemetry Architecture Update (Ansible + Helm + EK Stack)
 
-* **Infrastructure Provisioning (`ansible/`):** Platform-agnostic playbooks (`01-base-network.yml`, `02-k3s-siem.yml`, `03-ek-stack.yml`) configure dual-NIC routing, kernel modules (`overlay`, `br_netfilter`, `nfnetlink_queue`), sysctl tuning (`ip_forward`, `vm.max_map_count`), and K3s control/worker nodes.
+* **Infrastructure Provisioning (`ansible/`):** Platform-agnostic playbooks (`01-base-network.yml`, `02-k3s-siem.yml`, `03-ek-stack.yml`, `04-kubeedge.yml`, `clean-k3s.yml`, `clean-kubeedge.yml`) configure dual-NIC routing, kernel modules (`overlay`, `br_netfilter`, `nfnetlink_queue`), sysctl tuning (`ip_forward`, `vm.max_map_count`), and K3s control/worker nodes.
 * **Workload Packaging (`helm/edge-scrubber/`, `helm/ek-stack/`):**
   * `helm/ek-stack` deploys single-node **Elasticsearch `8.17.4`** + **Kibana `8.17.4`** (no Logstash, saving ~569 MiB RAM) plus a `filebeat-suricata-setup` Job that loads official Suricata ECS ingest pipelines and `[Filebeat Suricata]` Kibana dashboards.
   * `helm/edge-scrubber` deploys Suricata IPS (`NFQUEUE 0`) alongside a **Filebeat `8.17.4`** (`suricata` module) sidecar streaming `eve.json` directly to Elasticsearch (`:9200` in K3s, or NodePort `:30920` in KubeEdge).
