@@ -207,23 +207,16 @@ The workload running on `edge-node` is a coordinated multi-container Pod deploye
     │  - Writes alerts to shared emptyDir: `/var/log/suricata/eve.json`   │
     │                                                                     │
     │                                  │ Clean Packets                    │
+    │                                  │ NF_ACCEPT (Clean Transit)        │
     │                                  ▼                                  │
-    │  [ Container 2: Envoy + Coraza WAF (L7) ]                           │
-    │  - Listens on 10.0.0.1:80                                           │
-    │  - Evaluates OWASP Core Rule Set (CRS v4)                           │
-    │  - Intercepts SQLi, XSS, RCE, Path Traversal payloads $\to$ 403    │
-    │  - Proxies clean HTTP requests to backend                           │
+    │  [ Netfilter POSTROUTING ]                                          │
+    │  - iptables -t nat -A POSTROUTING -o ens192 -j MASQUERADE           │
+    │  - Forwards clean branch traffic out to WAN / Internet              │
     │                                                                     │
-    │                                  │ Validated HTTP Traffic           │
-    │                                  ▼                                  │
-    │  [ Container 3: Protected Backend Application ]                     │
-    │  - Listens on 127.0.0.1:8080 (Mock JSON / REST API)                 │
-    │  - Returns 200 OK JSON responses                                    │
-    │                                                                     │
-    │  [ Sidecar: Telemetry Forwarder ]                                   │
-    │  - Tails `/var/log/suricata/eve.json` + Envoy access logs           │
-    │  - Batches alerts into compact JSON summaries                       │
-    │  - Ships via WAN to edge-controller:9200 / :30920 (Elasticsearch) & :5601 (Kibana)                            │
+    │  [ Container 2: Filebeat Sidecar (v8.17.4 Suricata Module) ]        │
+    │  - Tails `/var/log/suricata/eve.json` (`alert`, `drop`, `http`, `dns`)│
+    │  - Ships NDJSON directly to Elasticsearch (`:9200` / `:30920`)      │
+    │  - Enriched via ES Ingest Pipeline -> Kibana Dashboards (`:5601`)   │
     └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -233,12 +226,11 @@ The workload running on `edge-node` is a coordinated multi-container Pod deploye
 
 ### Step 1.1: Initialize K3s Server on `edge-controller`
 ```bash
-# On edge-controller (10.91.128.38):
+# On edge-controller (<IP_CONTROLLER>):
 curl -sfL https://get.k3s.io | sh -s - \
   --disable traefik \
   --disable servicelb \
-  --node-ip=10.91.128.38 \
-  --bind-address=10.91.128.38
+  --node-ip=<IP_CONTROLLER>
 
 # Capture join token
 NODE_TOKEN=$(sudo cat /var/lib/rancher/k3s/server/node-token)
@@ -247,119 +239,132 @@ echo "K3s Join Token: ${NODE_TOKEN}"
 
 ### Step 1.2: Join `edge-node` as a K3s Worker
 ```bash
-# On edge-node (10.91.128.39):
-curl -sfL https://get.k3s.io | K3S_URL=https://10.91.128.38:6443 \
+# On edge-node (<IP_EDGE_NODE>):
+curl -sfL https://get.k3s.io | K3S_URL=https://<IP_CONTROLLER>:6443 \
   K3S_TOKEN="${NODE_TOKEN}" \
   sh -s - agent \
-  --node-ip=10.91.128.39
+  --node-ip=<IP_EDGE_NODE>
 
-# Set edge node label
-# On edge-controller:
-kubectl label node edge-node node-role.kubernetes.io/edge=true
+# Set edge node label on edge-controller:
+kubectl label node edge-node node-role.kubernetes.io/edge=true --overwrite
 ```
 
-### Step 1.3: Deploy Workload Manifests
-Deploy the scrubber manifests (provided in Section 9) via `kubectl apply -f manifests/`.
+### Step 1.3: Deploy EK Stack & Scrubber Workload
+Deploy Elasticsearch + Kibana (`helm/ek-stack`) and the scrubber (`helm/edge-scrubber` or `manifests/01..03`):
+```bash
+# Recommended via Helm:
+helm upgrade --install ek-stack ./helm/ek-stack --namespace logging --create-namespace
+helm upgrade --install edge-scrubber ./helm/edge-scrubber --namespace edge-security --create-namespace \
+  --set network.wanInterface=<NIC_WAN> --set network.lanInterface=<NIC_LAN>
+
+# Or manually (Suricata IPS only):
+kubectl apply -f manifests/01-namespace.yaml
+kubectl apply -f manifests/02-suricata-config.yaml
+kubectl apply -f manifests/03-scrubber-daemonset.yaml
+```
 
 ### Step 1.4: Run Benchmark & Exploit Suite
-From `edge-client`, execute the test suite (Section 8) targeting `http://10.0.0.1:80`. Record:
-* Latency & requests/sec under clean traffic load.
-* 100% block rate on SQLi, XSS, and port scans.
-* CPU & memory usage of `k3s-agent` on `edge-node`.
-
-### Step 1.5: WAN Partition Test (The 15-Minute Outage)
-Simulate a complete WAN failure on `edge-node`:
+From `edge-client`, execute the test scripts targeting an external HTTP endpoint (`http://kebo.pens.ac.id/`) routed through `edge-node` (`10.0.0.1`):
 ```bash
-# On edge-node: Block all traffic to edge-controller
-sudo iptables -A OUTPUT -d 10.91.128.38 -j DROP
+./scripts/run_benchmark.sh
+CONTROLLER_IP=<IP_CONTROLLER> ./scripts/run_attacks.sh
 ```
-* Observe `edge-controller`: Node transitions to `NotReady` after 40 seconds.
-* Observe `edge-client`: Run continuous curl/wrk benchmark against `10.0.0.1:80`.
-* **Record:** Does the workload survive, or does Kubernetes evict the pod after the pod eviction timeout?
+Record:
+* Latency (`p50`/`p90`/`p99`) & requests/sec under `wrk` load (`30` connections, `20s`).
+* 100% block rate on SQLi, Log4j JNDI, Path Traversal, and `sqlmap` scanner.
+* Memory footprint of `k3s-agent`, `suricata`, and `filebeat` on `edge-node`.
+
+### Step 1.5: WAN Partition Test (`chaos_wan_test.sh`)
+Simulate a WAN control-plane failure on `edge-node`:
+```bash
+CONTROLLER_IP=<IP_CONTROLLER> ./scripts/chaos_wan_test.sh
+```
+* `edge-node` transitions to `NotReady` after `node-monitor-grace-period` (40s).
+* Verify benign transit (`curl -I http://kebo.pens.ac.id/`) and in-line exploit blocking continue uninterrupted.
 
 ---
 
-## 7. Clean Transition Procedure (K3s $\to$ KubeEdge)
+## 7. Clean Reset Procedure (K3s $\to$ Fresh KubeEdge Control Plane)
 
-To ensure an unbiased benchmark without residual processes or iptables rules corrupting Phase 2:
+To ensure an unbiased Phase 2 benchmark without residual `k3s-agent` processes, CNI rules, or incompatible Kubernetes API versions (`KubeEdge v1.18.0` requires `K8s v1.29`):
 
 ```bash
-#!/bin/bash
-# Run on edge-node: clean-to-kubeedge.sh
-set -euo pipefail
-
-echo "[+] Removing K3s Agent..."
+# 1. On edge-node: uninstall k3s-agent & flush CNI/iptables
 sudo /usr/local/bin/k3s-agent-uninstall.sh || true
-sudo systemctl stop k3s-agent 2>/dev/null || true
+sudo iptables -F && sudo iptables -t nat -F && sudo iptables -t mangle -F && sudo iptables -X
+sudo rm -rf /etc/cni/net.d/* /var/lib/cni/*
 
-echo "[+] Flushing residual CNI / Netfilter rules..."
-sudo iptables -F
-sudo iptables -t nat -F
-sudo iptables -t mangle -F
-sudo iptables -X
-
-echo "[+] Restarting clean containerd..."
-sudo rm -rf /var/lib/cni/
-sudo rm -rf /var/lib/kubelet/* 2>/dev/null || true
-sudo systemctl restart containerd
-
-echo "[+] Edge node is clean and ready for KubeEdge join."
+# 2. On edge-controller: reinstall K3s pinned to v1.29.15+k3s1 (for KubeEdge v1.18.0)
+sudo /usr/local/bin/k3s-uninstall.sh || true
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.29.15+k3s1 sh -s - \
+  --disable traefik --disable servicelb --node-ip=<IP_CONTROLLER>
 ```
+*(Or via Ansible: `ansible-playbook -i ansible/inventory.ini ansible/clean-k3s.yml` followed by `ansible/04-kubeedge.yml`.)*
 
 ---
 
-## 8. Execution Phase 2: Deploying on KubeEdge
+## 8. Execution Phase 2: Deploying on KubeEdge (`v1.18.0`)
 
 ### Step 2.1: Initialize KubeEdge CloudCore on `edge-controller`
-K3s remains running on `edge-controller` to serve as the standard Kubernetes API server.
 ```bash
 # On edge-controller:
-# 1. Download keadm v1.18.0
-curl -LO https://github.com/kubeedge/kubeedge/releases/download/v1.18.0/keadm-v1.18.0-linux-amd64.tar.gz
-tar -zxvf keadm-v1.18.0-linux-amd64.tar.gz
-sudo cp keadm-v1.18.0-linux-amd64/keadm/keadm /usr/local/bin/
+curl -fsSL https://github.com/kubeedge/kubeedge/releases/download/v1.18.0/keadm-v1.18.0-linux-amd64.tar.gz | tar -xz -C /tmp
+sudo mv /tmp/keadm-v1.18.0-linux-amd64/keadm/keadm /usr/local/bin/keadm
+sudo chmod +x /usr/local/bin/keadm
 
-# 2. Initialize CloudCore
-sudo keadm init --advertise-address=10.91.128.38 \
+sudo keadm init --advertise-address=<IP_CONTROLLER> \
   --kubeedge-version=v1.18.0 \
   --kube-config=/etc/rancher/k3s/k3s.yaml
 
-# 3. Retrieve join token
 KE_TOKEN=$(sudo keadm gettoken --kube-config=/etc/rancher/k3s/k3s.yaml)
-echo "KubeEdge Token: ${KE_TOKEN}"
 ```
 
-### Step 2.2: Join `edge-node` to KubeEdge
+### Step 2.2: Install `containerd`, CNI Plugins & Join `edge-node`
 ```bash
 # On edge-node:
-# 1. Install keadm CLI
-curl -LO https://github.com/kubeedge/kubeedge/releases/download/v1.18.0/keadm-v1.18.0-linux-amd64.tar.gz
-tar -zxvf keadm-v1.18.0-linux-amd64.tar.gz
-sudo cp keadm-v1.18.0-linux-amd64/keadm/keadm /usr/local/bin/
+sudo apt-get update && sudo apt-get install -y containerd
+sudo mkdir -p /etc/containerd /opt/cni/bin /etc/cni/net.d
+containerd config default | sed "s/SystemdCgroup = false/SystemdCgroup = true/g" | sudo tee /etc/containerd/config.toml >/dev/null
+sudo systemctl enable --now containerd && sudo systemctl restart containerd
 
-# 2. Join edge node
+curl -fsSL https://github.com/containernetworking/plugins/releases/download/v1.6.2/cni-plugins-linux-amd64-v1.6.2.tgz | sudo tar -xz -C /opt/cni/bin
+cat <<EOF | sudo tee /etc/cni/net.d/10-containerd-net.conflist
+{"cniVersion":"1.0.0","name":"containerd-net","plugins":[{"type":"bridge","bridge":"cni0","isGateway":true,"ipMasq":true,"ipam":{"type":"host-local","ranges":[[{"subnet":"10.88.0.0/16"}]],"routes":[{"dst":"0.0.0.0/0"}]}}]}
+EOF
+
+curl -fsSL https://github.com/kubeedge/kubeedge/releases/download/v1.18.0/keadm-v1.18.0-linux-amd64.tar.gz | tar -xz -C /tmp
+sudo mv /tmp/keadm-v1.18.0-linux-amd64/keadm/keadm /usr/local/bin/keadm
+sudo chmod +x /usr/local/bin/keadm
+
 sudo keadm join \
-  --cloudcore-ipport=10.91.128.38:10000 \
+  --cloudcore-ipport=<IP_CONTROLLER>:10000 \
   --token="${KE_TOKEN}" \
   --kubeedge-version=v1.18.0 \
-  --runtimetype=remote \
+  --cgroupdriver=systemd \
+  --edgenode-name=edge-node \
   --remote-runtime-endpoint=unix:///run/containerd/containerd.sock
 ```
 
 Verify on `edge-controller`:
 ```bash
-kubectl get nodes
-# edge-node should appear with role "edge" and Status "Ready"
+kubectl wait --for=condition=Ready node/edge-node --timeout=120s
+kubectl label node edge-node node-role.kubernetes.io/edge=true --overwrite
+kubectl get nodes -o wide
 ```
 
-### Step 2.3: Deploy Identical Workload Manifests
-Apply the exact same `manifests/` onto the KubeEdge cluster.
+### Step 2.3: Deploy KubeEdge-Compatible Workload (`Pod` without `subPath`)
+Because KubeEdge `edged` does not support ConfigMap `subPath` mounts or K3s Cluster DNS, deploy using Helm `mode=kubeedge` (or `manifests/04-scrubber-pod.yaml`):
+```bash
+helm upgrade --install edge-scrubber ./helm/edge-scrubber \
+  --namespace edge-security --create-namespace \
+  --set mode=kubeedge \
+  --set network.wanInterface=<NIC_WAN> \
+  --set network.lanInterface=<NIC_LAN> \
+  --set filebeat.elasticsearchHost=http://<IP_CONTROLLER>:30920
+```
 
 ### Step 2.4: Repeat Benchmark & WAN Partition Test
-* Run the identical benchmark suite from `edge-client`.
-* Execute the 15-minute WAN drop (`sudo iptables -A OUTPUT -d 10.91.128.38 -j DROP`).
-* **Record:** Verify how KubeEdge's `metaManager` and local SQLite autonomy protect the running pod from eviction while continuing to scrub LAN traffic.
-
+Run `./scripts/run_benchmark.sh`, `./scripts/run_attacks.sh`, and `./scripts/chaos_wan_test.sh` identically and compare `edgecore` RAM, `iptables` cleanliness, throughput, and offline survivability.
 ---
 
 ## 9. Workload Manifest Specifications
@@ -367,18 +372,27 @@ Apply the exact same `manifests/` onto the KubeEdge cluster.
 ### Directory Layout
 ```
 edge-scrubber-lab/
+├── ansible/
+│   ├── inventory.ini
+│   ├── 01-base-network.yml
+│   ├── 02-k3s-siem.yml
+│   ├── 03-ek-stack.yml
+│   ├── 04-kubeedge.yml
+│   ├── clean-k3s.yml
+│   └── clean-kubeedge.yml
+├── helm/
+│   ├── ek-stack/
+│   └── edge-scrubber/
 ├── manifests/
 │   ├── 01-namespace.yaml
 │   ├── 02-suricata-config.yaml
-│   ├── 03-envoy-coraza-config.yaml
-│   └── 04-scrubber-daemonset.yaml
-├── scripts/
-│   ├── benchmark-clean.sh
-│   ├── attack-suite.sh
-│   ├── chaos-wan.sh
-│   └── clean-node.sh
-└── cloud/
-    └── alert-collector.py
+│   ├── 03-scrubber-daemonset.yaml
+│   └── 04-scrubber-pod.yaml
+└── scripts/
+    ├── run_benchmark.sh
+    ├── run_attacks.sh
+    ├── chaos_wan_test.sh
+    └── clean_to_kubeedge.sh
 ```
 
 ### Manifest: `manifests/04-scrubber-daemonset.yaml`
