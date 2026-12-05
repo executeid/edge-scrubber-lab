@@ -1,0 +1,67 @@
+{{- if eq .Values.mode "kubeedge" }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: edge-security-scrubber-pod
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: edge-scrubber
+spec:
+  nodeName: {{ .Values.nodeName }}
+  hostNetwork: true
+  dnsPolicy: ClusterFirstWithHostNet
+  automountServiceAccountToken: false
+  initContainers:
+    - name: setup-transit-firewall
+      image: {{ .Values.images.init }}
+      securityContext:
+        privileged: true
+      command:
+        - /bin/sh
+        - -c
+        - |
+          apk add --no-cache iptables
+          echo 1 > /proc/sys/net/ipv4/ip_forward
+          iptables -t nat -D POSTROUTING -o {{ .Values.network.wanInterface }} -j MASQUERADE 2>/dev/null || true
+          iptables -t nat -A POSTROUTING -o {{ .Values.network.wanInterface }} -j MASQUERADE
+          iptables -D FORWARD -i {{ .Values.network.lanInterface }} -j NFQUEUE --queue-num {{ .Values.suricata.nfqQueue }} 2>/dev/null || true
+          iptables -I FORWARD -i {{ .Values.network.lanInterface }} -j NFQUEUE --queue-num {{ .Values.suricata.nfqQueue }}
+          iptables -D FORWARD -o {{ .Values.network.lanInterface }} -m conntrack --ctstate ESTABLISHED,RELATED -j NFQUEUE --queue-num {{ .Values.suricata.nfqQueue }} 2>/dev/null || true
+          iptables -I FORWARD -o {{ .Values.network.lanInterface }} -m conntrack --ctstate ESTABLISHED,RELATED -j NFQUEUE --queue-num {{ .Values.suricata.nfqQueue }}
+          echo "Transit routing and NFQUEUE {{ .Values.suricata.nfqQueue }} hooks enabled on edge-node."
+  containers:
+    - name: suricata-ips
+      image: {{ .Values.images.suricata }}
+      securityContext:
+        privileged: true
+      command: ["suricata", "-q", {{ .Values.suricata.nfqQueue | quote }}, "-c", "/etc/suricata/suricata.yaml"]
+      volumeMounts:
+        - name: suricata-config-vol
+          mountPath: /etc/suricata
+        - name: suricata-logs
+          mountPath: /var/log/suricata
+    {{- if .Values.filebeat.enabled }}
+    - name: filebeat
+      image: {{ .Values.filebeat.image }}
+      args: ["-e", "-c", "/etc/filebeat/filebeat.yml"]
+      securityContext:
+        runAsUser: 0
+      volumeMounts:
+        - name: filebeat-config-vol
+          mountPath: /etc/filebeat
+        - name: suricata-logs
+          mountPath: /var/log/suricata
+          readOnly: true
+    {{- end }}
+  volumes:
+    - name: suricata-config-vol
+      configMap:
+        name: suricata-ips-config
+    {{- if .Values.filebeat.enabled }}
+    - name: filebeat-config-vol
+      configMap:
+        name: filebeat-suricata-config
+    {{- end }}
+    - name: suricata-logs
+      emptyDir: {}
+{{- end }}

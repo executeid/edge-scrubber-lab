@@ -1,3 +1,6 @@
+mode: daemonset  # daemonset (K3s) | kubeedge (Pod without subPath)
+nodeName: edge-node
+
 nodeSelector:
   node-role.kubernetes.io/edge: "true"
 
