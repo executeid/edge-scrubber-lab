@@ -1,10 +1,31 @@
 ---
-- name: Initialize KubeEdge CloudCore on Controller
+- name: Ensure Kubernetes Control Plane (K3s v1.29) and KubeEdge CloudCore on Controller
   hosts: controller
   become: true
   vars:
+    k3s_version: "v1.29.15+k3s1"
     kubeedge_version: "v1.18.0"
   tasks:
+    - name: Check if K3s server is already installed
+      ansible.builtin.stat:
+        path: /usr/local/bin/k3s
+      register: k3s_bin
+
+    - name: Install K3s Server (v1.29 for KubeEdge v1.18 compatibility)
+      ansible.builtin.shell: |
+        curl -4 -sfL https://get.k3s.io | INSTALL_K3S_VERSION={{ k3s_version }} sh -s - --disable traefik --disable servicelb --node-ip={{ ansible_host }}
+      when: not k3s_bin.stat.exists
+
+    - name: Wait for controller node to be Ready
+      ansible.builtin.command: "kubectl wait --for=condition=Ready node/{{ inventory_hostname }} --timeout=120s"
+      changed_when: false
+
+    - name: Fetch kubeconfig from controller
+      ansible.builtin.fetch:
+        src: /etc/rancher/k3s/k3s.yaml
+        dest: "{{ lookup(\"env\", \"HOME\") }}/.kube/config"
+        flat: true
+
     - name: Check if keadm is installed on controller
       ansible.builtin.stat:
         path: /usr/local/bin/keadm
@@ -35,6 +56,17 @@
     - name: Set KubeEdge token fact
       ansible.builtin.set_fact:
         kubeedge_token: "{{ ke_token_cmd.stdout | trim }}"
+
+- name: Update local kubeconfig server address
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Replace 127.0.0.1 with controller IP in local kubeconfig
+      ansible.builtin.replace:
+        path: "{{ lookup(\"env\", \"HOME\") }}/.kube/config"
+        regexp: "127\\.0\\.0\\.1"
+        replace: "{{ hostvars[groups[\"controller\"][0]][\"ansible_host\"] }}"
 
 - name: Install containerd, CNI Plugins & EdgeCore on Gateway
   hosts: gateway

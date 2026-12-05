@@ -151,8 +151,7 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
 │   ├── 01-base-network.yml            # Dual-NIC network, sysctl, kernel modules & packages
 │   ├── 02-k3s-siem.yml                # K3s server/agent setup & node labeling
 │   ├── 03-ek-stack.yml                # Controller kernel tuning (vm.max_map_count) for Elasticsearch
-│   ├── 04-clean-to-kubeedge.yml       # Transition clean: K3s agent & residual CNI/iptables on gateway
-│   ├── 05-kubeedge.yml                # Install containerd, CNI, keadm & join EdgeCore to CloudCore
+│   ├── 04-kubeedge.yml                # Install K3s v1.29, containerd, CNI, CloudCore & EdgeCore
 │   ├── clean-k3s.yml                  # Total clean: uninstall K3s server & agent
 │   └── clean-kubeedge.yml             # Total clean: reset EdgeCore & CloudCore
 ├── helm/
@@ -269,16 +268,16 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
 ### Transition to Phase 2: KubeEdge
 *(Compatibility Note: `KubeEdge v1.18.0` requires K3s/K8s `v1.29`, e.g., `INSTALL_K3S_VERSION=v1.29.15+k3s1` on `edge-controller`; for newer K8s `v1.32+`, use `KubeEdge v1.23+`.)*
 
-1. **Clean K3s Agent & Residual CNI/iptables (`edge-node`)**:
+1. **Clean K3s Completely (if previously running Phase 1)**:
    ```bash
-   helm uninstall edge-scrubber -n edge-security || true
-   ansible-playbook -i ansible/inventory.ini ansible/04-clean-to-kubeedge.yml
-   # Or manually: ./scripts/clean_to_kubeedge.sh
+   ansible-playbook -i ansible/inventory.ini ansible/clean-k3s.yml
    ```
 
-2. **Setup `containerd`, CNI, CloudCore & EdgeCore**:
+2. **Setup KubeEdge (`K3s v1.29` control plane, `containerd`, CNI, CloudCore & EdgeCore) & EK Stack**:
    ```bash
-   ansible-playbook -i ansible/inventory.ini ansible/05-kubeedge.yml
+   ansible-playbook -i ansible/inventory.ini ansible/04-kubeedge.yml
+   ansible-playbook -i ansible/inventory.ini ansible/03-ek-stack.yml
+   helm upgrade --install ek-stack ./helm/ek-stack --namespace logging --create-namespace
    kubectl get nodes -o wide
    ```
 
