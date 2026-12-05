@@ -151,8 +151,10 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
 │   ├── 01-base-network.yml            # Dual-NIC network, sysctl, kernel modules & packages
 │   ├── 02-k3s-siem.yml                # K3s server/agent setup & node labeling
 │   ├── 03-ek-stack.yml                # Controller kernel tuning (vm.max_map_count) for Elasticsearch
-│   ├── 04-clean-to-kubeedge.yml       # Clean K3s agent & residual CNI/iptables on gateway
-│   └── 05-kubeedge.yml                # Install containerd, CNI, keadm & join EdgeCore to CloudCore
+│   ├── 04-clean-to-kubeedge.yml       # Transition clean: K3s agent & residual CNI/iptables on gateway
+│   ├── 05-kubeedge.yml                # Install containerd, CNI, keadm & join EdgeCore to CloudCore
+│   ├── clean-k3s.yml                  # Total clean: uninstall K3s server & agent
+│   └── clean-kubeedge.yml             # Total clean: reset EdgeCore & CloudCore
 ├── helm/
 │   ├── ek-stack/
 │   │   ├── Chart.yaml                 # Single-node EK Stack Helm chart (no Logstash)
@@ -165,8 +167,9 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
 │       ├── Chart.yaml                 # Helm chart metadata
 │       ├── values.yaml                # Configurable NICs, controller IP & Suricata rules
 │       └── templates/
-│           ├── configmap.yaml         # suricata.yaml & custom.rules ConfigMap
-│           └── daemonset.yaml         # In-line NFQUEUE Suricata + Telemetry sidecar
+│           ├── configmap.yaml         # suricata.yaml, custom.rules & filebeat.yml ConfigMaps
+│           ├── daemonset.yaml         # In-line NFQUEUE Suricata + Filebeat (K3s mode)
+│           └── pod.yaml               # Standalone Pod without subPath (KubeEdge mode)
 ├── docs/
 │   ├── 01-study-cases.md              # Architectural rationale & 4 enterprise study cases
 │   ├── 02-architecture-plan.md        # Network & dual-NIC implementation specification
@@ -293,6 +296,16 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
    kubectl -n edge-security wait --for=condition=Ready pod/edge-security-scrubber-pod --timeout=240s
    kubectl -n edge-security get pods -o wide
    ```
+
+### Full Cleanup (Reset Total)
+* **Clean Total KubeEdge (CloudCore + EdgeCore):**
+  ```bash
+  ansible-playbook -i ansible/inventory.ini ansible/clean-kubeedge.yml
+  ```
+* **Clean Total K3s (Server + Agent):**
+  ```bash
+  ansible-playbook -i ansible/inventory.ini ansible/clean-k3s.yml
+  ```
 
 ---
 
