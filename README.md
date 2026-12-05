@@ -150,7 +150,9 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
 │   ├── inventory.ini                  # Node inventory & NIC/IP variables
 │   ├── 01-base-network.yml            # Dual-NIC network, sysctl, kernel modules & packages
 │   ├── 02-k3s-siem.yml                # K3s server/agent setup & node labeling
-│   └── 03-ek-stack.yml                # Controller kernel tuning (vm.max_map_count) for Elasticsearch
+│   ├── 03-ek-stack.yml                # Controller kernel tuning (vm.max_map_count) for Elasticsearch
+│   ├── 04-clean-to-kubeedge.yml       # Clean K3s agent & residual CNI/iptables on gateway
+│   └── 05-kubeedge.yml                # Install containerd, CNI, keadm & join EdgeCore to CloudCore
 ├── helm/
 │   ├── ek-stack/
 │   │   ├── Chart.yaml                 # Single-node EK Stack Helm chart (no Logstash)
@@ -262,23 +264,34 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
    ```
 
 ### Transition to Phase 2: KubeEdge
-*(Compatibility Note: `KubeEdge v1.18.0` requires K3s/K8s `v1.29`; for newer K8s `v1.32+`, use `KubeEdge v1.23+` or pin K3s with `INSTALL_K3S_VERSION`.)*
-1. **Reset `edge-node`**:
+*(Compatibility Note: `KubeEdge v1.18.0` requires K3s/K8s `v1.29`, e.g., `INSTALL_K3S_VERSION=v1.29.15+k3s1` on `edge-controller`; for newer K8s `v1.32+`, use `KubeEdge v1.23+`.)*
+
+1. **Clean K3s Agent & Residual CNI/iptables (`edge-node`)**:
    ```bash
-   ./scripts/clean_to_kubeedge.sh
+   helm uninstall edge-scrubber -n edge-security || true
+   ansible-playbook -i ansible/inventory.ini ansible/04-clean-to-kubeedge.yml
+   # Or manually: ./scripts/clean_to_kubeedge.sh
    ```
-2. **On `edge-controller`**:
+
+2. **Setup `containerd`, CNI, CloudCore & EdgeCore**:
    ```bash
-   keadm init --advertise-address=10.91.128.38 --kubeedge-version=v1.18.0 --kube-config=/etc/rancher/k3s/k3s.yaml
-   KE_TOKEN=$(keadm gettoken --kube-config=/etc/rancher/k3s/k3s.yaml)
+   ansible-playbook -i ansible/inventory.ini ansible/05-kubeedge.yml
+   kubectl get nodes -o wide
    ```
-3. **On `edge-node`**:
+
+3. **Deploy Edge Security Scrubber + Filebeat for KubeEdge via Helm**:
+   *(Uses `mode=kubeedge` to deploy a standalone Pod without `subPath` and points Filebeat to Elasticsearch NodePort `:30920`.)*
    ```bash
-   keadm join --cloudcore-ipport=10.91.128.38:10000 --token="${KE_TOKEN}" --kubeedge-version=v1.18.0 --cgroupdriver=systemd --edgenode-name=edge-node
-   ```
-4. **Deploy Workload**:
-   ```bash
-   kubectl apply -f manifests/04-scrubber-pod.yaml
+   helm upgrade --install edge-scrubber ./helm/edge-scrubber \
+     --namespace edge-security \
+     --create-namespace \
+     --set mode=kubeedge \
+     --set network.wanInterface=<NIC_WAN> \
+     --set network.lanInterface=<NIC_LAN> \
+     --set filebeat.elasticsearchHost=http://<IP_CONTROLLER>:30920
+
+   kubectl -n edge-security wait --for=condition=Ready pod/edge-security-scrubber-pod --timeout=240s
+   kubectl -n edge-security get pods -o wide
    ```
 
 ---
