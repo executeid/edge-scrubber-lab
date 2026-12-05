@@ -1,5 +1,5 @@
 ---
-- name: Deploy K3s Server and SIEM Collector on Controller
+- name: Deploy K3s Server on Controller
   hosts: controller
   become: true
   tasks:
@@ -25,36 +25,6 @@
     - name: Set K3s node token fact
       ansible.builtin.set_fact:
         k3s_node_token: "{{ k3s_token_raw.content | b64decode | trim }}"
-
-    - name: Copy SIEM alert_collector.py to controller
-      ansible.builtin.copy:
-        src: ../cloud/alert_collector.py
-        dest: /usr/local/bin/alert_collector.py
-        mode: "0755"
-
-    - name: Create edge-siem systemd service
-      ansible.builtin.copy:
-        dest: /etc/systemd/system/edge-siem.service
-        content: |
-          [Unit]
-          Description=Edge Security Telemetry Collector
-          After=network.target
-
-          [Service]
-          ExecStart=/usr/bin/python3 /usr/local/bin/alert_collector.py
-          Restart=always
-
-          [Install]
-          WantedBy=multi-user.target
-        mode: "0644"
-      register: siem_unit
-
-    - name: Enable and start edge-siem service
-      ansible.builtin.systemd:
-        name: edge-siem
-        daemon_reload: "{{ siem_unit.changed }}"
-        enabled: true
-        state: started
 
     - name: Fetch kubeconfig from controller
       ansible.builtin.fetch:
@@ -85,7 +55,7 @@
     - name: Install K3s Agent on gateway
       ansible.builtin.shell: |
         curl -4 -sfL https://get.k3s.io | K3S_URL=https://{{ controller_ip }}:6443 K3S_TOKEN="{{ hostvars[groups["controller"][0]]["k3s_node_token"] }}" sh -s - agent --node-ip={{ ansible_host }}
-      when: not k3s_agent_svc.stat.exists
+      when: not k3s_agent_svc.exists
 
 - name: Label Gateway Node on Controller
   hosts: controller

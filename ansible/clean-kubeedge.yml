@@ -1,0 +1,37 @@
+---
+- name: Clean KubeEdge EdgeCore, containerd & CNI on Gateway
+  hosts: gateway
+  become: true
+  tasks:
+    - name: Reset and remove EdgeCore
+      ansible.builtin.shell: |
+        if command -v keadm >/dev/null 2>&1; then
+          keadm reset edge --force 2>/dev/null || keadm reset --force 2>/dev/null || true
+        fi
+        systemctl stop edgecore || true
+        systemctl disable edgecore || true
+        rm -f /etc/systemd/system/edgecore.service
+        systemctl daemon-reload
+        rm -rf /etc/kubeedge /var/lib/kubeedge /var/lib/edged
+      changed_when: false
+
+    - name: Flush residual CNI and iptables rules on Gateway
+      ansible.builtin.shell: |
+        iptables -F && iptables -t nat -F && iptables -t mangle -F
+        iptables -X 2>/dev/null || true
+        rm -rf /etc/cni/net.d/* /var/lib/cni/*
+      changed_when: false
+
+- name: Clean KubeEdge CloudCore on Controller
+  hosts: controller
+  become: true
+  tasks:
+    - name: Remove CloudCore, Mosquitto & KubeEdge namespace/CRDs
+      ansible.builtin.shell: |
+        if command -v keadm >/dev/null 2>&1; then
+          keadm reset cloud --force --kube-config=/etc/rancher/k3s/k3s.yaml 2>/dev/null || true
+        fi
+        kubectl delete node {{ groups["gateway"] | join(" ") }} --ignore-not-found=true 2>/dev/null || true
+        kubectl delete ns kubeedge --ignore-not-found=true 2>/dev/null || true
+        rm -rf /etc/kubeedge /var/lib/kubeedge
+      changed_when: false

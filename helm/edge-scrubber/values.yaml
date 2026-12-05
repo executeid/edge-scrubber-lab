@@ -1,3 +1,6 @@
+mode: daemonset  # daemonset (K3s) | kubeedge (Pod without subPath)
+nodeName: edge-node
+
 nodeSelector:
   node-role.kubernetes.io/edge: "true"
 
@@ -5,14 +8,14 @@ network:
   wanInterface: ens192
   lanInterface: ens224
 
-telemetry:
-  controllerIp: "10.91.128.38"
-  controllerPort: 5000
+filebeat:
+  enabled: true
+  image: docker.elastic.co/beats/filebeat:8.17.4
+  elasticsearchHost: "http://elasticsearch.logging.svc.cluster.local:9200"
 
 images:
   init: docker.io/library/alpine:latest
   suricata: docker.io/jasonish/suricata:latest
-  telemetry: curlimages/curl:latest
 
 suricata:
   nfqQueue: 0

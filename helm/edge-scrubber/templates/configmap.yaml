@@ -60,3 +60,25 @@ data:
 
   custom.rules: |
 {{ .Values.suricata.customRules | indent 4 }}
+{{- if .Values.filebeat.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: filebeat-suricata-config
+  namespace: {{ .Release.Namespace }}
+data:
+  filebeat.yml: |
+    filebeat.modules:
+      - module: suricata
+        eve:
+          enabled: true
+          var.paths:
+            - /var/log/suricata/eve.json
+
+    processors:
+      - add_host_metadata: ~
+
+    output.elasticsearch:
+      hosts: [{{ .Values.filebeat.elasticsearchHost | quote }}]
+{{- end }}

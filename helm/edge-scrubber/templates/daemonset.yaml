@@ -1,3 +1,4 @@
+{{- if ne .Values.mode "kubeedge" }}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -31,30 +32,19 @@ spec:
             - |
               apk add --no-cache iptables
               echo 1 > /proc/sys/net/ipv4/ip_forward
-
-              # Enable NAT masquerade on WAN interface ({{ .Values.network.wanInterface }})
               iptables -t nat -D POSTROUTING -o {{ .Values.network.wanInterface }} -j MASQUERADE 2>/dev/null || true
               iptables -t nat -A POSTROUTING -o {{ .Values.network.wanInterface }} -j MASQUERADE
-
-              # Forwarding NFQUEUE rules ({{ .Values.network.lanInterface }})
               iptables -D FORWARD -i {{ .Values.network.lanInterface }} -j NFQUEUE --queue-num {{ .Values.suricata.nfqQueue }} 2>/dev/null || true
               iptables -I FORWARD -i {{ .Values.network.lanInterface }} -j NFQUEUE --queue-num {{ .Values.suricata.nfqQueue }}
-
               iptables -D FORWARD -o {{ .Values.network.lanInterface }} -m conntrack --ctstate ESTABLISHED,RELATED -j NFQUEUE --queue-num {{ .Values.suricata.nfqQueue }} 2>/dev/null || true
               iptables -I FORWARD -o {{ .Values.network.lanInterface }} -m conntrack --ctstate ESTABLISHED,RELATED -j NFQUEUE --queue-num {{ .Values.suricata.nfqQueue }}
-
               echo "Transit routing and NFQUEUE {{ .Values.suricata.nfqQueue }} hooks enabled on edge-node."
       containers:
         - name: suricata-ips
           image: {{ .Values.images.suricata }}
           securityContext:
             privileged: true
-          command:
-            - suricata
-            - -q
-            - {{ .Values.suricata.nfqQueue | quote }}
-            - -c
-            - /etc/suricata/suricata.yaml
+          command: ["suricata", "-q", {{ .Values.suricata.nfqQueue | quote }}, "-c", "/etc/suricata/suricata.yaml"]
           volumeMounts:
             - name: suricata-config-vol
               mountPath: /etc/suricata/suricata.yaml
@@ -64,26 +54,20 @@ spec:
               subPath: custom.rules
             - name: suricata-logs
               mountPath: /var/log/suricata
-
-        - name: telemetry-forwarder
-          image: {{ .Values.images.telemetry }}
+        {{- if .Values.filebeat.enabled }}
+        - name: filebeat
+          image: {{ .Values.filebeat.image }}
+          args: ["-e", "-c", "/etc/filebeat.yml"]
           securityContext:
             runAsUser: 0
-          command:
-            - /bin/sh
-            - -c
-            - |
-              mkdir -p /var/log/suricata
-              touch /var/log/suricata/eve.json
-              echo "Starting telemetry stream to cloud controller ({{ .Values.telemetry.controllerIp }}:{{ .Values.telemetry.controllerPort }})..."
-              tail -F -n 0 /var/log/suricata/eve.json | while read -r line; do
-                if echo "$line" | grep -q '"event_type":"alert"'; then
-                  curl -s -X POST -H "Content-Type: application/json" -d "$line" http://{{ .Values.telemetry.controllerIp }}:{{ .Values.telemetry.controllerPort }}/alert || true
-                fi
-              done
           volumeMounts:
+            - name: filebeat-config-vol
+              mountPath: /etc/filebeat.yml
+              subPath: filebeat.yml
             - name: suricata-logs
               mountPath: /var/log/suricata
+              readOnly: true
+        {{- end }}
       volumes:
         - name: suricata-config-vol
           configMap:
@@ -97,5 +81,14 @@ spec:
             items:
               - key: custom.rules
                 path: custom.rules
+        {{- if .Values.filebeat.enabled }}
+        - name: filebeat-config-vol
+          configMap:
+            name: filebeat-suricata-config
+            items:
+              - key: filebeat.yml
+                path: filebeat.yml
+        {{- end }}
         - name: suricata-logs
           emptyDir: {}
+{{- end }}

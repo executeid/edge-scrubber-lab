@@ -1,0 +1,172 @@
+---
+- name: Ensure Kubernetes Control Plane (K3s v1.29) and KubeEdge CloudCore on Controller
+  hosts: controller
+  become: true
+  vars:
+    k3s_version: "v1.29.15+k3s1"
+    kubeedge_version: "v1.18.0"
+  tasks:
+    - name: Check if K3s server is already installed
+      ansible.builtin.stat:
+        path: /usr/local/bin/k3s
+      register: k3s_bin
+
+    - name: Install K3s Server (v1.29 for KubeEdge v1.18 compatibility)
+      ansible.builtin.shell: |
+        curl -4 -sfL https://get.k3s.io | INSTALL_K3S_VERSION={{ k3s_version }} sh -s - --disable traefik --disable servicelb --node-ip={{ ansible_host }}
+      when: not k3s_bin.stat.exists
+
+    - name: Wait for controller node to be Ready
+      ansible.builtin.command: "kubectl wait --for=condition=Ready node/{{ inventory_hostname }} --timeout=120s"
+      changed_when: false
+
+    - name: Fetch kubeconfig from controller
+      ansible.builtin.fetch:
+        src: /etc/rancher/k3s/k3s.yaml
+        dest: "{{ lookup(\"env\", \"HOME\") }}/.kube/config"
+        flat: true
+
+    - name: Check if keadm is installed on controller
+      ansible.builtin.stat:
+        path: /usr/local/bin/keadm
+      register: ctrl_keadm
+
+    - name: Download and install keadm on controller
+      ansible.builtin.shell: |
+        curl -4 -fsSL "https://github.com/kubeedge/kubeedge/releases/download/{{ kubeedge_version }}/keadm-{{ kubeedge_version }}-linux-amd64.tar.gz" | tar -xz -C /tmp
+        mv "/tmp/keadm-{{ kubeedge_version }}-linux-amd64/keadm/keadm" /usr/local/bin/keadm
+        chmod +x /usr/local/bin/keadm
+        rm -rf "/tmp/keadm-{{ kubeedge_version }}-linux-amd64"
+      when: not ctrl_keadm.stat.exists
+
+    - name: Initialize KubeEdge CloudCore
+      ansible.builtin.shell: |
+        kubectl -n kubeedge get deploy cloudcore >/dev/null 2>&1 || \
+        keadm init --advertise-address={{ controller_ip }} --kubeedge-version={{ kubeedge_version }} --kube-config=/etc/rancher/k3s/k3s.yaml
+
+    - name: Wait for CloudCore deployment to be ready
+      ansible.builtin.command: "kubectl -n kubeedge rollout status deployment/cloudcore --timeout=120s"
+      changed_when: false
+
+    - name: Get KubeEdge join token
+      ansible.builtin.command: "keadm gettoken --kube-config=/etc/rancher/k3s/k3s.yaml"
+      register: ke_token_cmd
+      changed_when: false
+
+    - name: Set KubeEdge token fact
+      ansible.builtin.set_fact:
+        kubeedge_token: "{{ ke_token_cmd.stdout | trim }}"
+
+- name: Update local kubeconfig server address
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Replace 127.0.0.1 with controller IP in local kubeconfig
+      ansible.builtin.replace:
+        path: "{{ lookup(\"env\", \"HOME\") }}/.kube/config"
+        regexp: "127\\.0\\.0\\.1"
+        replace: "{{ hostvars[groups[\"controller\"][0]][\"ansible_host\"] }}"
+
+- name: Install containerd, CNI Plugins & EdgeCore on Gateway
+  hosts: gateway
+  become: true
+  vars:
+    kubeedge_version: "v1.18.0"
+    cni_version: "v1.6.2"
+  tasks:
+    - name: Install containerd
+      ansible.builtin.apt:
+        name: containerd
+        state: present
+        update_cache: true
+
+    - name: Configure containerd with SystemdCgroup
+      ansible.builtin.shell: |
+        mkdir -p /etc/containerd
+        containerd config default > /etc/containerd/config.toml
+        sed -i "s/SystemdCgroup = false/SystemdCgroup = true/g" /etc/containerd/config.toml
+      args:
+        creates: /etc/containerd/config.toml
+      register: containerd_cfg
+
+    - name: Ensure containerd is enabled and running
+      ansible.builtin.systemd:
+        name: containerd
+        enabled: true
+        state: "{{ \"restarted\" if containerd_cfg.changed else \"started\" }}"
+
+    - name: Install CNI plugins
+      ansible.builtin.shell: |
+        mkdir -p /opt/cni/bin /etc/cni/net.d
+        curl -4 -fsSL "https://github.com/containernetworking/plugins/releases/download/{{ cni_version }}/cni-plugins-linux-amd64-{{ cni_version }}.tgz" | tar -xz -C /opt/cni/bin
+      args:
+        creates: /opt/cni/bin/bridge
+
+    - name: Write default CNI network config for containerd
+      ansible.builtin.copy:
+        dest: /etc/cni/net.d/10-containerd-net.conflist
+        mode: "0644"
+        content: |
+          {
+            "cniVersion": "1.0.0",
+            "name": "containerd-net",
+            "plugins": [
+              {
+                "type": "bridge",
+                "bridge": "cni0",
+                "isGateway": true,
+                "ipMasq": true,
+                "promiscMode": true,
+                "ipam": {
+                  "type": "host-local",
+                  "ranges": [[{ "subnet": "10.88.0.0/16" }]],
+                  "routes": [{ "dst": "0.0.0.0/0" }]
+                }
+              },
+              { "type": "portmap", "capabilities": { "portMappings": true } }
+            ]
+          }
+
+    - name: Check if keadm is installed on gateway
+      ansible.builtin.stat:
+        path: /usr/local/bin/keadm
+      register: gw_keadm
+
+    - name: Download and install keadm on gateway
+      ansible.builtin.shell: |
+        curl -4 -fsSL "https://github.com/kubeedge/kubeedge/releases/download/{{ kubeedge_version }}/keadm-{{ kubeedge_version }}-linux-amd64.tar.gz" | tar -xz -C /tmp
+        mv "/tmp/keadm-{{ kubeedge_version }}-linux-amd64/keadm/keadm" /usr/local/bin/keadm
+        chmod +x /usr/local/bin/keadm
+        rm -rf "/tmp/keadm-{{ kubeedge_version }}-linux-amd64"
+      when: not gw_keadm.stat.exists
+
+    - name: Check if edgecore is already running
+      ansible.builtin.stat:
+        path: /etc/systemd/system/edgecore.service
+      register: edgecore_svc
+
+    - name: Join gateway to KubeEdge CloudCore
+      ansible.builtin.shell: |
+        keadm join \
+          --cloudcore-ipport={{ controller_ip }}:10000 \
+          --token="{{ hostvars[groups["controller"][0]]["kubeedge_token"] }}" \
+          --kubeedge-version={{ kubeedge_version }} \
+          --cgroupdriver=systemd \
+          --edgenode-name={{ inventory_hostname }} \
+          --remote-runtime-endpoint=unix:///run/containerd/containerd.sock
+      when: not edgecore_svc.stat.exists
+
+- name: Verify KubeEdge Edge Node Ready
+  hosts: controller
+  become: true
+  tasks:
+    - name: Wait for gateway node to be Ready
+      ansible.builtin.command: "kubectl wait --for=condition=Ready node/{{ item }} --timeout=120s"
+      loop: "{{ groups[\"gateway\"] }}"
+      changed_when: false
+
+    - name: Label gateway node with edge role
+      ansible.builtin.command: "kubectl label node {{ item }} node-role.kubernetes.io/edge=true --overwrite"
+      loop: "{{ groups[\"gateway\"] }}"
+      changed_when: false
