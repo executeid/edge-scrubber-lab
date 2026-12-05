@@ -283,16 +283,6 @@ Running the automated attack suite (`./scripts/run_attacks.sh`) from `edge-clien
 
 ---
 
-## 6. License & Citation
+## 6. License
 
-Licensed under the Apache License, Version 2.0. If you use this methodology or testbed for academic research or production infrastructure evaluation, please cite:
-
-```bibtex
-@misc{akmal2026cloudnativeedge,
-  author = {Akmal and Antigravity},
-  title = {Cloud-Native SD-Branch: In-Line Security Gateway Evaluation (K3s vs. KubeEdge)},
-  year = {2026},
-  publisher = {GitHub},
-  howpublished = {\url{https://github.com/execute-id/edge-scrubber-lab}}
-}
-```
+Licensed under the [Apache License, Version 2.0](LICENSE).
